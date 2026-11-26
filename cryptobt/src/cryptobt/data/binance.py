@@ -14,6 +14,10 @@ BASE = "https://data.binance.vision/data/futures/um/monthly"
 Kind = Literal["klines", "funding"]
 
 
+class CorruptDownload(RuntimeError):
+    """An archive was still not a valid zip after one retry."""
+
+
 def _url(kind: Kind, symbol: str, year: int, month: int) -> str:
     ym = f"{year}-{month:02d}"
     if kind == "klines":
@@ -69,7 +73,7 @@ def download_month(kind: Kind, symbol: str, year: int, month: int, cache_dir: Pa
         if _zip_ok(resp.content):
             _atomic_write(path, resp.content)
             return path
-    raise RuntimeError(f"corrupt zip after retry: {url}")
+    raise CorruptDownload(f"corrupt zip after retry: {url}")
 
 
 def download_all(symbols: Sequence[str], start: pd.Timestamp, end: pd.Timestamp, cache_dir: Path) -> None:

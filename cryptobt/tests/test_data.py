@@ -95,7 +95,7 @@ def test_corrupt_zip_redownloaded_once(tmp_path, fake_get):
 def test_corrupt_zip_twice_raises(tmp_path, fake_get):
     calls, responses = fake_get
     responses.extend([FakeResp(200, b"bad"), FakeResp(200, b"bad")])
-    with pytest.raises(RuntimeError):
+    with pytest.raises(binance.CorruptDownload):
         binance.download_month("klines", "BTCUSDT", 2021, 1, tmp_path)
     assert len(calls) == 2
     assert not list(tmp_path.rglob("*.zip"))

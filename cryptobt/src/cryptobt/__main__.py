@@ -8,16 +8,19 @@ from pathlib import Path
 import requests
 
 from cryptobt import pipeline
+from cryptobt.data.binance import CorruptDownload
 from cryptobt.evaluate.holdout import (
+    CodeChanged,
     DirtyWorktree,
+    GitUnavailable,
     FreezeTampered,
     HoldoutAlreadyOpened,
     HoldoutNotFrozen,
 )
 
 _EXPECTED = (pipeline.PipelineError, pipeline.HoldoutNotOpen, HoldoutAlreadyOpened, HoldoutNotFrozen,
-             FreezeTampered, DirtyWorktree, ValueError, FileNotFoundError, RuntimeError,
-             requests.RequestException)
+             FreezeTampered, DirtyWorktree, CodeChanged, GitUnavailable, CorruptDownload, ValueError,
+             FileNotFoundError, requests.RequestException)
 
 
 def _parser() -> argparse.ArgumentParser:

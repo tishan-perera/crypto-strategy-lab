@@ -517,8 +517,10 @@ def test_cli_reports_request_and_runtime_errors(root, monkeypatch, capsys):
     assert run(root, "download") == 1
     assert "offline" in capsys.readouterr().err
 
+    from cryptobt.evaluate.holdout import GitUnavailable
+
     def git_fail():
-        raise RuntimeError("holdout guard needs a git repository")
+        raise GitUnavailable("holdout guard needs a git repository")
 
     monkeypatch.setattr(config, "PLACEHOLDER_FEES", False)
     _write_sel(root, {
@@ -526,3 +528,74 @@ def test_cli_reports_request_and_runtime_errors(root, monkeypatch, capsys):
         "_combination": {"status": "skipped", "reason": "no survivors"}})
     assert main(["--root", str(root), "freeze"], git_info=git_fail) == 1
     assert "git repository" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------- fix round 2
+
+def _killed_only_freeze(root: Path, monkeypatch) -> None:
+    monkeypatch.setattr(config, "PLACEHOLDER_FEES", False)
+    _write_sel(root, {
+        "s1_hp_trend": {"params": {"window": 30}, "variant_id": 0, "status": "killed_at_validation"},
+        "_combination": {"status": "skipped", "reason": "no survivors"}})
+    assert run(root, "freeze") == 0
+
+
+def test_holdout_refused_when_holdout_data_missing(tmp_path, shared_cache, monkeypatch, capsys):
+    root = tmp_path / "work"
+    for f in shared_cache.rglob("*.zip"):
+        rel = f.relative_to(shared_cache)
+        dst = root / "data_cache" / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if f.parent.parent.name == "klines" and f.parent.name == "BTCUSDT" and "2025-" in f.name:
+            if f.name.endswith("2025-01.zip"):
+                dst.write_bytes(b"")  # a 404 marker does not count as data
+            continue
+        dst.symlink_to(f)
+    _killed_only_freeze(root, monkeypatch)
+    capsys.readouterr()
+    assert run(root, "holdout") == 1
+    err = capsys.readouterr().err
+    assert "holdout data missing for BTCUSDT" in err and "python -m cryptobt download" in err
+    assert not (root / "state" / "holdout_opened.json").exists()
+
+
+def test_first_holdout_with_rerun_reason_refused(root, monkeypatch, capsys):
+    _killed_only_freeze(root, monkeypatch)
+    capsys.readouterr()
+    assert run(root, "holdout", "--rerun-reason", "x") == 1
+    assert "no holdout run to re-run yet" in capsys.readouterr().err
+    assert not (root / "state" / "holdout_opened.json").exists()
+
+
+def test_select_rerun_reason_adds_no_reruns_entry(root, monkeypatch):
+    assert run(root, "develop", "--strategy", "ma_btc", "--param", "fast=5", "--param", "slow=20") == 0
+    assert run(root, "select", "--strategy", "ma_btc", "--variant-id", "0", "--rerun-reason", "r") == 0
+    assert "reruns" not in selected(root)["ma_btc"]
+    _killed_only_freeze(root, monkeypatch)
+    assert run(root, "select", "--strategy", "ma_btc", "--variant-id", "0", "--rerun-reason", "post-freeze") == 0
+    entry = selected(root)["ma_btc"]
+    assert "reruns" not in entry
+    assert entry["post_freeze_reason"] == "post-freeze"
+
+
+def test_cli_unexpected_runtime_error_propagates(root, monkeypatch):
+    from cryptobt import __main__ as cli
+
+    def boom(_root):
+        raise RuntimeError("genuine bug")
+
+    monkeypatch.setattr(cli.pipeline, "download", boom)
+    with pytest.raises(RuntimeError, match="genuine bug"):
+        run(root, "download")
+
+
+def test_cli_reports_corrupt_download(root, monkeypatch, capsys):
+    from cryptobt import __main__ as cli
+    from cryptobt.data.binance import CorruptDownload
+
+    def boom(_root):
+        raise CorruptDownload("corrupt zip after retry: x")
+
+    monkeypatch.setattr(cli.pipeline, "download", boom)
+    assert run(root, "download") == 1
+    assert "corrupt zip" in capsys.readouterr().err

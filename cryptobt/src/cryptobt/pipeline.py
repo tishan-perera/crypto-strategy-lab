@@ -365,6 +365,28 @@ def _check_combination(sel: dict, survivors: list[str]) -> None:
         raise PipelineError(f"combination weights name non-survivors ({', '.join(stale)}); re-run combine")
 
 
+def _holdout_data_missing(cache: Path, symbols: Sequence[str]) -> list[str]:
+    """Symbols lacking a non-empty klines or funding archive for a month at or after the
+    holdout start. Looks only at file names and sizes, never at the data."""
+    first = HOLDOUT.start.tz_localize(None).to_period("M")
+    missing = []
+    for sym in symbols:
+        for kind in ("klines", "funding"):
+            ok = False
+            for f in (Path(cache) / kind / sym).glob("*.zip"):
+                try:
+                    month = pd.Period(f.stem[-7:], freq="M")
+                except ValueError:
+                    continue
+                if month >= first and f.stat().st_size > 0:
+                    ok = True
+                    break
+            if not ok:
+                missing.append(sym)
+                break
+    return missing
+
+
 def select(root: Path, name: str, variant_id: int, rerun_reason: str | None = None) -> dict:
     p = Paths(Path(root))
     reason = (rerun_reason or "").strip()
@@ -377,8 +399,10 @@ def select(root: Path, name: str, variant_id: int, rerun_reason: str | None = No
         raise PipelineError(f"{name} is already {sel[name]['status']}; its selection is locked")
     entry = {"params": rows[variant_id]["params"], "variant_id": variant_id, "status": "selected"}
     _build(name, entry["params"])  # fail now, not at validation, if params are unusable
-    if reason:
-        entry["reruns"] = sel.get(name, {}).get("reruns", []) + [_rerun_entry("select", reason)]
+    # Decided selections are locked above, so there is never a re-run to log here; the
+    # reason only lifts the freeze lock and is kept on the entry as a record of that.
+    if reason and _guard(p, None).is_frozen:
+        entry["post_freeze_reason"] = reason
     sel[name] = entry
     _write_json(p.selected, sel)
     return entry
@@ -499,6 +523,13 @@ def holdout(root: Path, rerun_reason: str | None = None, git_info: GitInfo = Non
     survivors = [n for n in _strategy_names(manifest) if manifest[n].get("status") == "validated"]
     strategies = {n: _build(n, manifest[n]["params"]) for n in survivors}
     _check_combination(manifest, survivors)
+    symbols = sorted({s for st in strategies.values() for s in st.symbols}
+                     | {s for b in BASELINES for s in REGISTRY[b]().symbols})
+    lacking = _holdout_data_missing(p.cache, symbols)
+    if lacking:
+        raise PipelineError(f"holdout data missing for {', '.join(lacking)}, run `python -m cryptobt download`")
+    if (rerun_reason or "").strip() and not guard.is_open:
+        raise PipelineError("no holdout run to re-run yet; run holdout without --rerun-reason first")
     trials = manifest.get("_trials", {})
     no_snapshot = [n for n in survivors if n not in trials]
     if no_snapshot:

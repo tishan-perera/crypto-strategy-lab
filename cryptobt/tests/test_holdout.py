@@ -265,3 +265,15 @@ def test_is_frozen(tmp_path):
     assert not g.is_frozen
     g.freeze(MANIFEST)
     assert g.is_frozen
+
+
+def test_default_git_info_failure_is_git_unavailable(monkeypatch):
+    import subprocess
+    from cryptobt.evaluate import holdout
+
+    def fail(*a, **kw):
+        raise subprocess.CalledProcessError(128, "git")
+
+    monkeypatch.setattr(holdout.subprocess, "run", fail)
+    with pytest.raises(holdout.GitUnavailable):
+        holdout.default_git_info()

@@ -30,6 +30,10 @@ class DirtyWorktree(RuntimeError):
     pass
 
 
+class GitUnavailable(RuntimeError):
+    """git is missing or this package is not inside a git repository."""
+
+
 class CodeChanged(RuntimeError):
     """HEAD is not the commit recorded at freeze time."""
 
@@ -67,7 +71,7 @@ def default_git_info() -> tuple[str, bool]:
         commit = run(top, "rev-parse", "HEAD").strip()
         dirty = bool(run(top, "status", "--porcelain").strip())
     except (OSError, subprocess.CalledProcessError) as e:
-        raise RuntimeError(f"holdout guard needs a git repository: {e}") from e
+        raise GitUnavailable(f"holdout guard needs a git repository: {e}") from e
     return commit, dirty
 
 
