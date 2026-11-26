@@ -1,3 +1,4 @@
+import pytest
 import pandas as pd
 
 from cryptobt import config as c
@@ -43,9 +44,33 @@ def test_risk_constants():
     assert c.COST_STRESS_MULTIPLIER == 2.0
 
 
-def test_fees_placeholder():
-    assert c.PLACEHOLDER_FEES is True
-    assert (c.TAKER_FEE_BPS, c.MAKER_FEE_BPS, c.SLIPPAGE_BPS) == (6.0, 2.0, 3.0)
+def test_coinbase_fee_inputs():
+    assert c.PLACEHOLDER_FEES is False
+    assert c.SLIPPAGE_BPS == 3.0
+    assert (c.COMMISSION_BPS, c.MAKER_COMMISSION_BPS) == (2.0, 0.0)
+    assert (c.COMMISSION_MIN_USD, c.EXCHANGE_FEE_USD) == (0.15, 0.10)
+    assert {s: spec[0] for s, spec in c.COINBASE_CONTRACTS.items()} == {
+        "BTCUSDT": 0.01, "ETHUSDT": 0.1, "SOLUSDT": 5.0, "XRPUSDT": 500.0}
+    assert set(c.COINBASE_CONTRACTS) == set(c.SYMBOLS)
+
+
+def test_fee_bps_per_contract_minimum_and_rate():
+    # $775 notional: 2 bps = $0.155 beats the $0.15 minimum, plus $0.10 exchange fee
+    assert c.fee_bps_per_contract(775.0, 2.0, 0.15, 0.10) == pytest.approx(0.255 / 775.0 * 1e4)
+    # $225 notional: the $0.15 minimum applies
+    assert c.fee_bps_per_contract(225.0, 2.0, 0.15, 0.10) == pytest.approx(0.25 / 225.0 * 1e4)
+    with pytest.raises(ValueError):
+        c.fee_bps_per_contract(0.0, 2.0, 0.15, 0.10)
+
+
+def test_per_coin_fees_from_reference_prices():
+    assert set(c.TAKER_FEE_BPS) == set(c.SYMBOLS) == set(c.MAKER_FEE_BPS)
+    assert c.TAKER_FEE_BPS["BTCUSDT"] == pytest.approx(3.29, abs=0.01)
+    assert c.TAKER_FEE_BPS["ETHUSDT"] == pytest.approx(11.09, abs=0.01)
+    assert c.TAKER_FEE_BPS["SOLUSDT"] == pytest.approx(5.24, abs=0.01)
+    assert c.TAKER_FEE_BPS["XRPUSDT"] == pytest.approx(4.00, abs=0.01)
+    for s in c.SYMBOLS:
+        assert c.MAKER_FEE_BPS[s] <= c.TAKER_FEE_BPS[s]
 
 
 def test_bars_per_year():

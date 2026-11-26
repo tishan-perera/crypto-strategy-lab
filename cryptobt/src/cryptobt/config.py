@@ -44,10 +44,45 @@ DAILY_LOSS_LIMIT = 0.03
 MAX_DRAWDOWN_LIMIT = 0.20
 
 # Costs (basis points). The freeze step refuses to run while PLACEHOLDER_FEES is True.
-PLACEHOLDER_FEES = True
-TAKER_FEE_BPS = 6.0  # replace with Coinbase US futures published schedule before freeze
-MAKER_FEE_BPS = 2.0  # replace with Coinbase US futures published schedule before freeze
-SLIPPAGE_BPS = 3.0  # replace with Coinbase US futures published schedule before freeze
+# Coinbase Financial Markets perpetual-style futures, as researched 2026-11-26: commission
+# 0.02% of notional with a $0.15 minimum per contract per side, plus a $0.10 exchange fee
+# per contract per side (assumed itemized; the conservative reading). The maker scenario
+# assumes zero commission rate but keeps the minimum and exchange fee.
+PLACEHOLDER_FEES = False
+COMMISSION_BPS = 2.0
+MAKER_COMMISSION_BPS = 0.0
+COMMISSION_MIN_USD = 0.15
+EXCHANGE_FEE_USD = 0.10
+
+# symbol -> (nano contract size in coins, reference price in USD). Sizes from Coinbase's
+# contract specifications page; reference prices are the Binance daily closes of
+# 2026-10-31, the latest cached data. Fees are fixed bps from these, i.e. the cost of
+# trading live today, not the historical cost when prices were different.
+COINBASE_CONTRACTS: dict[str, tuple[float, float]] = {
+    "BTCUSDT": (0.01, 77522.6),
+    "ETHUSDT": (0.1, 2254.54),
+    "SOLUSDT": (5.0, 95.44),
+    "XRPUSDT": (500.0, 1.2514),
+}
+
+
+def fee_bps_per_contract(notional_usd: float, commission_bps: float,
+                         min_usd: float, exchange_usd: float) -> float:
+    """Cost of one contract, one side, in bps of its notional."""
+    if not notional_usd > 0:
+        raise ValueError(f"contract notional must be positive, got {notional_usd}")
+    fee = max(notional_usd * commission_bps / 1e4, min_usd) + exchange_usd
+    return fee / notional_usd * 1e4
+
+
+def _per_coin_bps(commission_bps: float) -> dict[str, float]:
+    return {s: fee_bps_per_contract(size * px, commission_bps, COMMISSION_MIN_USD, EXCHANGE_FEE_USD)
+            for s, (size, px) in COINBASE_CONTRACTS.items()}
+
+
+TAKER_FEE_BPS: dict[str, float] = _per_coin_bps(COMMISSION_BPS)
+MAKER_FEE_BPS: dict[str, float] = _per_coin_bps(MAKER_COMMISSION_BPS)
+SLIPPAGE_BPS = 3.0
 COST_STRESS_MULTIPLIER = 2.0
 
 # Bars in a 24/7 365-day year

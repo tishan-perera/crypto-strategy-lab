@@ -309,14 +309,22 @@ def _basis_note(p: Paths) -> str | None:
     return f"Coinbase vs Binance daily close gap since {data['since']}: " + "; ".join(parts) + "."
 
 
+def _fmt_bps(fees) -> str:
+    if not isinstance(fees, dict):
+        return f"{fees:g}"
+    return ", ".join(f"{s.removesuffix('USDT')} {v:.1f}" for s, v in fees.items())
+
+
 def _common_notes(p: Paths) -> list[str]:
     notes = [
         "Funding uses Binance rates as a proxy for Coinbase funding.",
         "Buy-and-hold BTC is a spot holding and pays no funding; the moving-average baseline "
         "holds a perp and pays funding like the strategies.",
         "Rebalancing back to target weights each bar is not charged (slight cost understatement).",
-        f"Fees are {config.TAKER_FEE_BPS:g}/{config.SLIPPAGE_BPS:g} bps. "
-        "That is the taker fee and slippage per unit traded; the stress test doubles both.",
+        f"Coinbase taker fees per coin: {_fmt_bps(config.TAKER_FEE_BPS)} bps, plus "
+        f"{config.SLIPPAGE_BPS:g} bps slippage per unit traded; the stress test doubles both. "
+        "Each is one nano contract's commission (0.02%, $0.15 minimum) plus the $0.10 exchange "
+        "fee, at 2026-10-31 prices.",
         "Daily-bar strategies are tested on daily bars; the intraday 3% loss limit cannot trigger "
         "for them. Stage 3 replays them on 15-minute bars.",
     ]
@@ -672,7 +680,8 @@ def _final_run(
         notes.append(f"No combination was run ({comb.get('reason', 'not fitted')}).")
     for n, mk in maker_notes:
         notes.append(
-            f"Maker-fee scenario ({config.MAKER_FEE_BPS:g}/{config.SLIPPAGE_BPS:g} bps, not used by the gates): "
+            f"Maker-fee scenario ({_fmt_bps(config.MAKER_FEE_BPS)} bps fees, {config.SLIPPAGE_BPS:g} bps slippage, "
+            "not used by the gates): "
             f"{n} total return {total_return(mk.returns) * 100:.1f}%, "
             f"Sharpe {sharpe(mk.returns, BARS_PER_YEAR[mk.freq]):.2f}.")
     write_report(ReportData(stage, rows, equity, dd, notes, rerun_label=rerun_label, banner=banner),

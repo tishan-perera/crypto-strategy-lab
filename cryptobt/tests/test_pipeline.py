@@ -156,7 +156,8 @@ def test_full_pipeline_on_synthetic(root, monkeypatch, capsys):
     assert "Funding uses Binance rates as a proxy for Coinbase funding." in html
     assert "Buy-and-hold BTC is a spot holding and pays no funding" in html
     assert "Rebalancing back to target weights each bar is not charged" in html
-    assert f"Fees are {config.TAKER_FEE_BPS:g}/{config.SLIPPAGE_BPS:g} bps." in html
+    assert "Coinbase taker fees per coin" in html
+    assert "BTC 3.3" in html and "ETH 11.1" in html
     assert "Maker-fee scenario" in html
     assert "The combination rebalances daily between strategies at fixed weights; that rebalancing is not charged." in html
     assert verdicts[survivors[0]]["values"]["n_trials"] == 1
@@ -170,8 +171,8 @@ def test_full_pipeline_on_synthetic(root, monkeypatch, capsys):
     assert "holdout re-run after fix" in report.read_text()
 
 
-def test_freeze_refused_with_placeholder_fees(root, capsys):
-    assert config.PLACEHOLDER_FEES is True
+def test_freeze_refused_with_placeholder_fees(root, monkeypatch, capsys):
+    monkeypatch.setattr(config, "PLACEHOLDER_FEES", True)
     assert run(root, "freeze") == 1
     assert "replace placeholder Coinbase fees in config.py first" in capsys.readouterr().err
     assert not (root / "state" / "freeze.json").exists()
@@ -685,9 +686,9 @@ def _validated_and_combined(root: Path) -> None:
 
 
 def test_freeze_refused_when_fees_changed_since_validation(root, monkeypatch, capsys):
-    _validated_and_combined(root)  # at the placeholder fees
+    _validated_and_combined(root)  # at the current fees
     monkeypatch.setattr(config, "PLACEHOLDER_FEES", False)
-    monkeypatch.setattr(config, "TAKER_FEE_BPS", config.TAKER_FEE_BPS + 2.0)
+    monkeypatch.setattr(config, "TAKER_FEE_BPS", {k: v + 2.0 for k, v in config.TAKER_FEE_BPS.items()})
     capsys.readouterr()
     assert run(root, "freeze") == 1
     assert "fees/code changed since validation; re-run validate and combine" in capsys.readouterr().err
@@ -702,7 +703,7 @@ def test_freeze_refused_when_fees_changed_since_validation(root, monkeypatch, ca
 def test_freeze_refused_when_combine_fees_differ(root, monkeypatch, capsys):
     _validated_and_combined(root)
     monkeypatch.setattr(config, "PLACEHOLDER_FEES", False)
-    monkeypatch.setattr(config, "MAKER_FEE_BPS", config.MAKER_FEE_BPS + 1.0)
+    monkeypatch.setattr(config, "MAKER_FEE_BPS", {k: v + 1.0 for k, v in config.MAKER_FEE_BPS.items()})
     sel = selected(root)
     sel["_validated_with"] = _stamp()  # validation matches, the combination does not
     (root / "state" / "selected.json").write_text(json.dumps(sel))

@@ -101,6 +101,25 @@ def test_costs_charged_on_change_only():
     assert res.costs.sum() == pytest.approx(0.001)
 
 
+def test_per_symbol_fees_charge_each_coin_its_own_rate():
+    idx = _index(4)
+    opens = [100.0, 100.0, 100.0, 100.0]
+    bars = {"BTCUSDT": _bars(opens, idx), "ETHUSDT": _bars(opens, idx)}
+    tw = pd.DataFrame({"BTCUSDT": [0.5, 0.5, 0.5, 0.5], "ETHUSDT": [-0.5, -0.5, -0.5, -0.5]}, index=idx)
+    cm = CostModel(taker_bps={"BTCUSDT": 3.0, "ETHUSDT": 11.0}, slippage_bps=3.0)
+    np.testing.assert_allclose(cm.rates(["BTCUSDT", "ETHUSDT"]), [6e-4, 14e-4])
+    res = run_backtest(tw, bars, {}, cm, "15min")
+    assert res.costs.iloc[1] == pytest.approx(0.5 * 6e-4 + 0.5 * 14e-4)
+    stress = run_backtest(tw, bars, {}, CostModel(cm.taker_bps, 3.0, multiplier=2.0), "15min")
+    assert stress.costs.iloc[1] == pytest.approx(2 * res.costs.iloc[1])
+
+
+def test_per_symbol_fees_missing_coin_raises():
+    cm = CostModel(taker_bps={"BTCUSDT": 3.0}, slippage_bps=3.0)
+    with pytest.raises(ValueError, match="ETHUSDT"):
+        cm.rates(["BTCUSDT", "ETHUSDT"])
+
+
 def test_cost_multiplier_doubles_costs():
     idx = _index(8)
     opens = [100, 102, 101, 103, 99, 100, 104, 105]
