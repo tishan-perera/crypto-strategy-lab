@@ -198,7 +198,9 @@ def test_sleep_gap_logged_not_replayed(tmp_path, bars):
     assert calls == [P0, hm(95, 10, 30), hm(95, 13)]
     assert not [f for f in runner.exchange.fills if hm(95, 10, 30) < f.ts < hm(95, 13)]
     stored = store.bars("BTCUSDT").index
-    assert not [t for t in stored if hm(95, 10, 30) < t < hm(95, 13)]
+    # the gap's bars are backfilled for the comparison's replay only: the loop never saw them
+    assert [t for t in stored if hm(95, 10, 30) < t < hm(95, 13)] == list(
+        pd.date_range(hm(95, 10, 45), hm(95, 13), freq="15min", inclusive="left"))
     assert hm(95, 10, 30) in stored  # closed late, with its stored final candle
     down = [e for e in store.events() if e["kind"] == "downtime"]
     assert len(down) == 1 and down[0]["missed"] == 9

@@ -62,6 +62,37 @@ def _as_daily(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+def _final_row(candle: pd.Series | None, known_open: float, prev_close: float,
+               missed_open: bool) -> dict:
+    """A bar's final row. Missing or zero-volume candle -> stale, close forward-filled from
+    ``prev_close``, open kept if known. A real candle for a bar whose open was missed at
+    ``wait_open`` keeps Coinbase's OHLCV but stays stale, so a replay of the stored bars skips
+    it exactly as the paper bot did."""
+    live = candle is not None and _finite(candle["volume"]) and float(candle["volume"]) > 0
+    if live:
+        row = {c: float(candle[c]) for c in _COLS}
+        if _finite(known_open):
+            row["open"] = float(known_open)
+        row["stale"] = bool(missed_open)
+        return row
+    close = float(prev_close) if _finite(prev_close) else (
+        float(candle["close"]) if candle is not None else math.nan)
+    if _finite(known_open):
+        open_ = float(known_open)
+    elif candle is not None and _finite(candle["open"]):
+        open_ = float(candle["open"])
+    else:
+        open_ = close
+    pair = [x for x in (open_, close) if _finite(x)]
+    return {"open": open_,
+            "high": max(pair) if pair else math.nan,
+            "low": min(pair) if pair else math.nan,
+            "close": close,
+            "volume": float(candle["volume"]) if candle is not None
+            and _finite(candle["volume"]) else 0.0,
+            "stale": True}
+
+
 class LiveFeed:
     def __init__(self, client, products: dict[str, str], store=None,
                  clock: Callable[[], float] = time.time,
@@ -238,39 +269,54 @@ class LiveFeed:
 
     def _store_final(self, s: str, t: pd.Timestamp, candle: pd.Series | None,
                      known_open: float, persist: bool, missed_open: bool = False) -> None:
-        """Missing or zero-volume candle -> stale, close forward-filled from the previous
-        close, open kept if known. A real candle for a bar whose open was missed at
-        ``wait_open`` keeps Coinbase's OHLCV but stays stale, so a replay of the stored bars
-        skips it exactly as the paper bot did."""
+        """Store bar t's final row (see ``_final_row``) in memory and, if ``persist``, in the
+        store."""
         if candle is not None:
             self._received[s] = max(t, self._received.get(s, t))
         live = candle is not None and _finite(candle["volume"]) and float(candle["volume"]) > 0
-        if live:
-            row = {c: float(candle[c]) for c in _COLS}
-            if _finite(known_open):
-                row["open"] = float(known_open)
-            row["stale"] = bool(missed_open)
-        else:
-            prev = self._prev_close(s, t)
-            close = prev if _finite(prev) else (
-                float(candle["close"]) if candle is not None else math.nan)
-            if _finite(known_open):
-                open_ = float(known_open)
-            elif candle is not None and _finite(candle["open"]):
-                open_ = float(candle["open"])
-            else:
-                open_ = close
-            pair = [x for x in (open_, close) if _finite(x)]
-            row = {"open": open_,
-                   "high": max(pair) if pair else math.nan,
-                   "low": min(pair) if pair else math.nan,
-                   "close": close,
-                   "volume": float(candle["volume"]) if candle is not None
-                   and _finite(candle["volume"]) else 0.0,
-                   "stale": True}
+        prev = math.nan if live else self._prev_close(s, t)
+        row = _final_row(candle, known_open, prev, missed_open)
         self._rows[s][t] = row
         if persist and self.store is not None:
             self.store.append_bars(s, pd.DataFrame([row], index=pd.DatetimeIndex([t]))[_ROW])
+
+    def backfill(self, start, end) -> int:
+        """Store the closed 15-minute candles in [start, end) that the store lacks (bars
+        missed while the Mac slept), with ``close_bar``'s zero-volume rule, so a replay of the
+        stored bars can trade straight through downtime. Never opens a bar and never changes
+        what the loop sees. Returns the rows stored; a ``MarketDataError`` stores nothing and
+        returns 0."""
+        start, end = _utc(start), _utc(end)
+        now = _utc(self._clock())
+        if self.store is None or end <= start:
+            return 0
+        got = {}
+        try:
+            for s, pid in self.products.items():
+                got[s] = self.client.candles(pid, "FIFTEEN_MINUTE", start, end)
+        except MarketDataError:
+            return 0
+        n = 0
+        for s, df in got.items():
+            have = self.store.bars(s)
+            before = have[have.index < start]["close"].dropna()
+            prev = float(before.iloc[-1]) if len(before) else math.nan
+            rows, idx = [], []
+            for t in df.index.sort_values():
+                if not (start <= t < end) or t + BAR > now:
+                    continue  # outside the range, or still in progress
+                if t in have.index:  # never overwrite a row the loop saw
+                    c = have.at[t, "close"]
+                    prev = float(c) if _finite(c) else prev
+                    continue
+                row = _final_row(df.loc[t], math.nan, prev, False)
+                prev = row["close"] if _finite(row["close"]) else prev
+                rows.append(row)
+                idx.append(t)
+            if rows:
+                self.store.append_bars(s, pd.DataFrame(rows, index=pd.DatetimeIndex(idx))[_ROW])
+                n += len(rows)
+        return n
 
     def _prev_close(self, s: str, t: pd.Timestamp) -> float:
         rows = self._rows[s]

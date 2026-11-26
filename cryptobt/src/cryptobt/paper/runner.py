@@ -39,6 +39,7 @@ from cryptobt.config import (
     STALE_BARS,
 )
 from cryptobt.paper.coinbase import MarketDataError
+from cryptobt.paper.compare import compare_paper
 
 BAR = pd.Timedelta(minutes=15)
 DAY = pd.Timedelta(days=1)
@@ -165,6 +166,8 @@ class PaperRunner:
             self.loop.restore(saved["loop"])
             self.state = {k: v for k, v in saved.items() if k not in ("loop", "exchange")}
             self.state["stopped"] = False
+        self.state.setdefault("funding_rates", {})  # bar -> {symbol: rate} charged there
+        self.state.setdefault("comparison", None)  # latest compare_paper result
         self.feed.prime(now)
         self._event("start", first=first, paper_start=self.state["paper_start"],
                     symbols=symbols)
@@ -249,7 +252,7 @@ class PaperRunner:
                 self.loop.request_flatten()
             elif cmd == "stop":
                 self.state["stopped"] = True  # durable: a restart stays stopped
-            self._event("command", id=cid, cmd=cmd, **fields)
+            self._event("command", id=cid, cmd=cmd, at=_iso(self._now()), **fields)
             if cmd == "stop":
                 self._event("stop", last_opened=self.state["last_opened"])
             applied.append(cid)
@@ -273,6 +276,7 @@ class PaperRunner:
             now = max(now, self._now())  # close_bar can block (retries in an outage)
         if (now - b).total_seconds() > LATE_OPEN_SECONDS:
             return  # b's open is in the past: wait for the next boundary
+        gap = None
         if b - last > BAR:
             missed = int((b - last) // BAR) - 1
             gap = {"from": _iso(last + BAR), "to": _iso(b), "missed": missed}
@@ -284,6 +288,16 @@ class PaperRunner:
             except MarketDataError:
                 pass  # still offline: the stale check below keeps orders off
         self._open(b, now)
+        if gap is not None:
+            self._backfill(last + BAR, b)
+
+    def _backfill(self, start: pd.Timestamp, end: pd.Timestamp) -> None:
+        """Store the bars missed in a downtime gap, for the comparison's replay only."""
+        try:
+            self.feed.backfill(start, end)
+        except Exception as e:  # never let the comparison's data stop the bot
+            self._event("check", error=f"backfill failed: {type(e).__name__}: {e}")
+            self._save()
 
     def _close(self, t: pd.Timestamp) -> None:
         if t not in self._opened_here:
@@ -300,11 +314,22 @@ class PaperRunner:
             self.state["peak_equity"] = peak
             self.state["max_drawdown"] = max(float(self.state["max_drawdown"]), 1 - eq / peak)
             self.state["equity_series"][t.strftime("%Y-%m-%d")] = eq
+        if t + BAR == t.normalize() + DAY:  # the last bar of a UTC day
+            self._compare()
         days = self.loop.loss_limit_days
         for d in days[int(self.state["loss_limit_logged"]):]:
             self._event("loss_limit", day=_iso(d), bar=_iso(t), equity=_num(eq))
         self.state["loss_limit_logged"] = len(days)
         self._save()
+
+    def _compare(self) -> None:
+        """Refresh ``state["comparison"]``; a failure is logged and keeps the previous one."""
+        try:
+            self.state["comparison"] = compare_paper(
+                self.store, {**self.state, "loop": self.loop.to_state()}, self.loop.strategy,
+                float(self.state["start_capital"]))
+        except Exception as e:  # never crash the bot over the comparison
+            self._event("check", error=f"comparison failed: {type(e).__name__}: {e}")
 
     def _open(self, b: pd.Timestamp, now: pd.Timestamp) -> None:
         loop = self.loop
@@ -325,6 +350,9 @@ class PaperRunner:
             if stale and not (was_flattening and not loop.flatten_requested):
                 loop.paused = was_paused  # (a flatten that completed leaves the loop paused)
         self._opened_here.add(b)
+        rates = {s: r for s, r in self.feed.funding_due(b).items() if r}  # cached, no fetch
+        if rates:
+            self.state["funding_rates"][_iso(b)] = rates
         bar = self.feed.bar(b)
         self.state["open_row"] = {"t": _iso(b), "rows": {
             s: {"open": _num(r["open"]), "stale": bool(r["stale"])} for s, r in bar.items()}}
@@ -407,6 +435,7 @@ class PaperRunner:
                                   for s in self.feed.symbols},
             "equity_series": [{"date": d, "equity": _num(v)}
                               for d, v in sorted(st["equity_series"].items())],
+            "comparison": st.get("comparison"),
         }
 
     def _needs_you(self, now: pd.Timestamp, status: str,
@@ -429,6 +458,12 @@ class PaperRunner:
                         "text": f"Data stale for {mins} minutes: no new Coinbase candles, so "
                                 "no new trades are placed. A loss-limit flatten or a "
                                 "requested flatten still executes."})
+        cmp = self.state.get("comparison")
+        if cmp and cmp.get("alert"):
+            gap = abs(_num(cmp.get("gap_usd")) or 0.0)
+            out.append({"kind": "replay_gap",
+                        "text": f"Paper and replay disagree by ${gap:,.2f} with no downtime or "
+                                "manual action to explain it. This may be a bug."})
         days = self.loop.loss_limit_days
         if days and days[-1] == now.normalize():
             out.append({"kind": "loss_limit",
