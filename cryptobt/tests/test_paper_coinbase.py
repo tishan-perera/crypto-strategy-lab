@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import re
+
 import pandas as pd
 import pytest
 import requests
@@ -199,14 +201,74 @@ def test_only_public_market_endpoints():
 
 def test_paper_has_single_network_module():
     pkg = Path(paper.__file__).parent
-    files = sorted(pkg.glob("*.py"))
+    files = sorted(pkg.rglob("*.py"))
     assert (pkg / "coinbase.py") in files
-    net = ["import requests", "urllib", "http.client", "socket", "http://", "https://"]
+    net = [r"\brequests\b", r"urllib", r"http\.client", r"socket", r"http://", r"https://"]
     banned = ["/orders", "api_key", "api_secret", "Authorization"]
     for f in files:
         text = f.read_text()
         if f.name != "coinbase.py":
             for needle in net:
-                assert needle not in text, f"{f.name} contains {needle!r}"
+                assert not re.search(needle, text), f"{f.name} contains {needle!r}"
         for needle in banned:
             assert needle not in text, f"{f.name} contains {needle!r}"
+
+
+def test_default_session_ignores_env():
+    assert CoinbasePublic().session.trust_env is False
+
+
+def test_malformed_payloads_raise_market_data_error():
+    start, end = ts("2026-01-01"), ts("2026-01-02")
+    for rows in ([{"start": "1"}], [{"start": "x", "open": "1", "high": "1", "low": "1",
+                                      "close": "1", "volume": "1"}],
+                 [{"start": "1", "open": "nan?", "high": "1", "low": "1", "close": "1", "volume": "1"}],
+                 ["notadict"]):
+        cb, _ = _client(lambda u, p, rows=rows: _Resp({"candles": rows}))
+        with pytest.raises(MarketDataError):
+            cb.candles(BTC, "ONE_DAY", start, end)
+    for payload in ([], "x", None, 3):
+        cb, _ = _client(lambda u, p, payload=payload: _Resp(payload))
+        with pytest.raises(MarketDataError):
+            cb.funding(BTC)
+        with pytest.raises(MarketDataError):
+            cb.candles(BTC, "ONE_DAY", start, end)
+        with pytest.raises(MarketDataError):
+            cb.verify_products({"BTCUSDT": BTC})
+
+
+def test_unknown_granularity_raises_value_error():
+    cb, sess = _client(lambda u, p: _Resp({"candles": []}))
+    with pytest.raises(ValueError):
+        cb.candles(BTC, "ONE_HOUR", ts("2026-01-01"), ts("2026-01-02"))
+    assert sess.calls == []
+
+
+@pytest.mark.parametrize("pid", ["btc", "BTC/../x", "BIP 20", "", "A?b=1"])
+def test_bad_product_id_raises_value_error(pid):
+    cb, sess = _client(lambda u, p: _Resp({}))
+    with pytest.raises(ValueError):
+        cb.funding(pid)
+    with pytest.raises(ValueError):
+        cb.candles(pid, "ONE_DAY", ts("2026-01-01"), ts("2026-01-02"))
+    assert sess.calls == []
+
+
+def test_naive_timestamps_rejected():
+    cb, sess = _client(lambda u, p: _Resp({"candles": []}))
+    with pytest.raises(ValueError):
+        cb.candles(BTC, "ONE_DAY", pd.Timestamp("2026-01-01"), ts("2026-01-02"))
+    with pytest.raises(ValueError):
+        cb.candles(BTC, "ONE_DAY", ts("2026-01-01"), pd.Timestamp("2026-01-02"))
+    assert sess.calls == []
+
+
+@pytest.mark.parametrize("rate", ["inf", "-inf", "nan"])
+def test_funding_non_finite_rate_returns_none(rate):
+    cb, _ = _client(lambda u, p: _detail({"funding_rate": rate, "funding_time": "2026-11-26T16:00:00Z"}))
+    assert cb.funding(BTC) is None
+
+
+def test_guard_regex_catches_import_variants():
+    for line in ("from requests import get", "import requests as r", "import requests"):
+        assert re.search(r"\brequests\b", line)
