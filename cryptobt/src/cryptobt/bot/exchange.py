@@ -130,6 +130,7 @@ class SimulatedExchange:
 
     def to_state(self) -> dict:
         return {
+            "symbols": list(self._pos),
             "cash": self.cash,
             "positions": dict(self._pos),
             "entries": dict(self._entry),
@@ -142,8 +143,13 @@ class SimulatedExchange:
 
     @classmethod
     def from_state(cls, state: dict, slippage_bps: float = SLIPPAGE_BPS,
-                   charge_fees: bool = True) -> "SimulatedExchange":
-        ex = cls(state["cash"], list(state["positions"]), slippage_bps=slippage_bps,
+                   charge_fees: bool = True,
+                   symbols: Sequence[str] | None = None) -> "SimulatedExchange":
+        saved = list(state["symbols"])
+        if saved != list(state["positions"]) or (symbols is not None and list(symbols) != saved):
+            raise ValueError(f"saved symbols {saved} differ from expected symbols "
+                             f"{list(symbols) if symbols is not None else list(state['positions'])}")
+        ex = cls(state["cash"], saved, slippage_bps=slippage_bps,
                  charge_fees=charge_fees)
         ex._pos = {s: int(n) for s, n in state["positions"].items()}
         ex._entry = {s: float(p) for s, p in state["entries"].items()}

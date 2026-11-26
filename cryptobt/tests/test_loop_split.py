@@ -1,13 +1,16 @@
 """The bot loop split into open and close halves, plus pause, flatten and save/restore."""
+import hashlib
 import json
 
 import numpy as np
 import pandas as pd
 import pytest
 
+from cryptobt.bot.contracts import target_contracts
 from cryptobt.bot.exchange import SimulatedExchange
 from cryptobt.bot.feed import ReplayFeed
 from cryptobt.bot.loop import BotLoop, record_targets, replay
+from cryptobt.config import GROSS_CAP
 from cryptobt.strategies.hp_trend import HPTrend
 from tests.synthetic import START, make_bars, make_funding
 
@@ -182,8 +185,8 @@ def test_state_roundtrip_mid_day_resumes_identically():
 
     assert ex2.fills == ex.fills
     assert eq1 + eq2 == eq_full
-    assert ex2.fees_paid == pytest.approx(ex.fees_paid, abs=1e-9)
-    assert ex2.funding_paid == pytest.approx(ex.funding_paid, abs=1e-9)
+    assert ex2.fees_paid == ex.fees_paid
+    assert ex2.funding_paid == ex.funding_paid
     assert bot2.recorded_targets == full.recorded_targets
     assert bot2.actual_gross == full.actual_gross
     assert bot2.intended_gross == full.intended_gross
@@ -212,3 +215,104 @@ def test_recorded_targets_match_record_targets():
     expected = record_targets(s, bars, no_funding(SYMS), day(40), None)
     assert sorted(bot.recorded_targets) == [day(k) for k in range(40, 60)]
     assert bot.recorded_targets == expected
+
+
+# Captured from the pre-split loop.py at commit 856ac38 (same seed, strategy and capital).
+GOLDEN_FILLS = (398, "736911581e5d6082e21d51acdcf5dd502e94389aff3148a70fe0a313a196502c")
+GOLDEN_EQUITY = "3f40350f558092a9e95b5c3f187d878db896794cdf6d281d2284e31ecf21da44"
+GOLDEN_FINAL = (63963.06187346135, 40689.0, 140.16360695209283)  # equity, fees, funding
+
+
+def _sha(obj) -> str:
+    return hashlib.sha256(json.dumps(obj).encode()).hexdigest()
+
+
+def test_replay_matches_pre_split_golden():
+    bars = make_bars(SYMS, "15min", 96 * 300, seed=5)
+    funding = make_funding(SYMS, bars[SYMS[0]].index, seed=5)
+    res = replay(HPTrend(window=60), bars, funding, 1e5, start=day(100), end_exclusive=None)
+    rows = [[f.ts.isoformat(), f.symbol, f.contracts, repr(f.price), repr(f.fee)]
+            for f in res.fills]
+    assert (len(rows), _sha(rows)) == GOLDEN_FILLS
+    assert _sha([repr(x) for x in res.equity.tolist()]) == GOLDEN_EQUITY
+    assert (float(res.equity.iloc[-1]), res.fees_paid, res.funding_paid) == GOLDEN_FINAL
+
+
+def _two_coin_bot(days=3):
+    bars = flat_bars({"BTCUSDT": 50_000.0, "ETHUSDT": 2_000.0}, days)
+    targets = {day(k): {"BTCUSDT": 0.5, "ETHUSDT": 0.5} for k in range(days)}
+    bot, feed, ex = make_bot(None, bars, no_funding(SYMS), 10_000.0, targets)
+    return bot, feed.index, ex
+
+
+def test_flatten_then_resume_reenters_today_target():
+    bot, idx, ex = _two_coin_bot()
+    t_req = day(0) + pd.Timedelta(hours=5)
+    run(bot, idx[idx < t_req])
+    assert bot.pending == set()  # today's rebalance already done
+    bot.request_flatten()
+    run(bot, idx[(idx >= t_req) & (idx < t_req + 4 * BAR)])
+    assert ex.positions() == {"BTCUSDT": 0, "ETHUSDT": 0} and bot.paused
+    bot.resume()
+    assert bot.paused is False and bot.pending == set(SYMS)
+    t_res = t_req + 4 * BAR
+    want = target_contracts({"BTCUSDT": 0.5, "ETHUSDT": 0.5}, ex.equity(),
+                            {"BTCUSDT": 50_000.0, "ETHUSDT": 2_000.0}, GROSS_CAP)
+    assert ex.equity() < 10_000.0  # sized from current (post-cost) equity
+    run(bot, [t_res])
+    assert fills(ex)[4:] == [(t_res, s, int(want[s])) for s in SYMS]
+    assert ex.positions() == {s: int(want[s]) for s in SYMS} != {s: 0 for s in SYMS}
+
+
+def test_resume_after_pause_reenters_today_target():
+    bot, idx, ex = _two_coin_bot()
+    run(bot, idx[idx < day(0) + BAR])
+    bot.paused = True
+    run(bot, idx[(idx >= day(0) + BAR) & (idx < day(1) + 2 * BAR)])
+    assert len(ex.fills) == 2  # day 1's target waits
+    bot.resume()
+    state = json.loads(json.dumps(bot.to_state(), allow_nan=False))
+    bot2, idx2, _ = _two_coin_bot()
+    bot2.exchange = ex
+    bot2.restore(state)
+    assert bot2.paused is False and bot2.pending == set(SYMS) and bot2._fresh
+    t = day(1) + 2 * BAR
+    n_untradable = bot2.untradable_days
+    run(bot2, [t])
+    assert bot2.pending == set()
+    assert day(1) in bot2.actual_gross and bot2.untradable_days == n_untradable
+    assert ex.positions() == {"BTCUSDT": 10, "ETHUSDT": 25}  # resized from current equity
+
+
+def test_resume_while_locked_stays_flat():
+    bars = flat_bars({"BTCUSDT": 100_000.0}, 3)
+    df = bars["BTCUSDT"]
+    drop = day(1) + pd.Timedelta(hours=10)
+    df.loc[drop, "close"] = 95_000.0
+    for c in ("open", "high", "low", "close"):
+        df.loc[df.index > drop, c] = 95_000.0
+    targets = {day(k): {"BTCUSDT": 1.0} for k in range(3)}
+    bot, feed, ex = make_bot(None, bars, no_funding(["BTCUSDT"]), 1_000.0, targets)
+    idx = feed.index
+    run(bot, idx[idx <= drop + BAR])
+    assert bot.locked and ex.positions() == {"BTCUSDT": 0}
+    bot.paused = True
+    bot.resume()
+    assert bot.paused is False and bot.pending == set()
+    run(bot, idx[(idx > drop + BAR) & (idx < day(2))])
+    assert ex.positions() == {"BTCUSDT": 0}
+    run(bot, [day(2)])
+    assert ex.positions() == {"BTCUSDT": 1}  # next day's target re-enters
+
+
+def test_restore_rejects_symbol_mismatch():
+    bot, idx, ex = _two_coin_bot()
+    run(bot, idx[:3])
+    state = json.loads(json.dumps({"bot": bot.to_state(), "ex": ex.to_state()}))
+    bars1 = flat_bars({"BTCUSDT": 50_000.0}, 3)
+    other, _, _ = make_bot(None, bars1, no_funding(["BTCUSDT"]), 10_000.0)
+    with pytest.raises(ValueError, match="symbols"):
+        other.restore(state["bot"])
+    with pytest.raises(ValueError, match="symbols"):
+        SimulatedExchange.from_state(state["ex"], symbols=["BTCUSDT"])
+    assert SimulatedExchange.from_state(state["ex"], symbols=SYMS).positions() == ex.positions()

@@ -99,6 +99,14 @@ class BotLoop:
         """Flatten every coin at the next bar's open, then pause."""
         self.flatten_requested = True
 
+    def resume(self) -> None:
+        """Unpause. Unless locked by today's loss limit, re-arm today's target so the next
+        open sizes to it from current equity; if locked, stay flat until the next day's."""
+        self.paused = False
+        if not self.locked and self._day is not None and self._day in self.recorded_targets:
+            self.pending = set(self.symbols)
+            self._fresh = True
+
     def step(self, t: pd.Timestamp) -> None:
         self.on_bar_open(t)
         self.on_bar_close(t)
@@ -190,6 +198,7 @@ class BotLoop:
 
     def to_state(self) -> dict:
         return {
+            "symbols": list(self.symbols),
             "last_daily": _iso(self._last_daily),
             "day_id": self._day_id,
             "day": _iso(self._day),
@@ -213,6 +222,9 @@ class BotLoop:
         }
 
     def restore(self, state: dict) -> None:
+        if list(state["symbols"]) != self.symbols:
+            raise ValueError(f"saved symbols {state['symbols']} differ from feed symbols "
+                             f"{self.symbols}")
         self._last_daily = _ts(state["last_daily"])
         self._day_id = state["day_id"]
         self._day = _ts(state["day"])
