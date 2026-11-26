@@ -374,7 +374,7 @@ def test_holdout_uses_frozen_manifest_not_live_selection(root, monkeypatch):
     manifest = {
         "s1_hp_trend": {"params": {"window": 30}, "variant_id": 0, "status": "killed_at_validation"},
         "_combination": {"status": "skipped", "reason": "no survivors"}}
-    (state / "selected.json").write_text(json.dumps(manifest))
+    _write_sel(root, manifest)
     assert run(root, "freeze") == 0
     tampered = dict(manifest)
     tampered["s1_hp_trend"] = {**manifest["s1_hp_trend"], "status": "validated"}
@@ -410,7 +410,20 @@ def test_root_option_after_command(root, capsys):
 
 # ---------------------------------------------------------------- fix round 1
 
-def _write_sel(root: Path, sel: dict) -> None:
+def _stamp() -> dict:
+    """What validate/combine record under the fake git and the current config fees."""
+    return {"fees": {"taker_bps": config.TAKER_FEE_BPS, "maker_bps": config.MAKER_FEE_BPS,
+                     "slippage_bps": config.SLIPPAGE_BPS}, "commit": "abc123", "dirty": False}
+
+
+def _write_sel(root: Path, sel: dict, stamp: bool = True) -> None:
+    """Write selected.json; by default with the fee/commit stamps validate and combine leave."""
+    sel = json.loads(json.dumps(sel))
+    if stamp:
+        sel.setdefault("_validated_with", _stamp())
+        if "_combination" in sel:
+            for k, v in _stamp().items():
+                sel["_combination"].setdefault(k, v)
     (root / "state").mkdir(exist_ok=True)
     (root / "state" / "selected.json").write_text(json.dumps(sel))
 
@@ -649,3 +662,98 @@ def test_freeze_snapshot_pools_trials_by_family(root, monkeypatch):
     assert trials["s1_hp_trend"]["n_trials"] == 2
     all_ = json.loads((root / "state" / "freeze.json").read_text())["manifest"]["_trials_all"]
     assert all_["n_trials"] == 8 and len(all_["sharpes"]) == 8
+
+
+
+# ---------------------------------------------------------------- C1: fees and commit tied to validation
+
+def test_validate_and_combine_record_fees_and_commit(root):
+    assert run(root, "develop", "--strategy", "s1_hp_trend", "--param", "window=30") == 0
+    assert run(root, "select", "--strategy", "s1_hp_trend", "--variant-id", "0") == 0
+    assert run(root, "validate") == 0
+    assert selected(root)["_validated_with"] == _stamp()
+    assert run(root, "combine") == 0
+    comb = selected(root)["_combination"]
+    assert comb["fees"] == _stamp()["fees"] and comb["commit"] == "abc123"
+
+
+def _validated_and_combined(root: Path) -> None:
+    assert run(root, "develop", "--strategy", "s1_hp_trend", "--param", "window=30") == 0
+    assert run(root, "select", "--strategy", "s1_hp_trend", "--variant-id", "0") == 0
+    assert run(root, "validate") == 0
+    assert run(root, "combine") == 0
+
+
+def test_freeze_refused_when_fees_changed_since_validation(root, monkeypatch, capsys):
+    _validated_and_combined(root)  # at the placeholder fees
+    monkeypatch.setattr(config, "PLACEHOLDER_FEES", False)
+    monkeypatch.setattr(config, "TAKER_FEE_BPS", config.TAKER_FEE_BPS + 2.0)
+    capsys.readouterr()
+    assert run(root, "freeze") == 1
+    assert "fees/code changed since validation; re-run validate and combine" in capsys.readouterr().err
+    assert not (root / "state" / "freeze.json").exists()
+    # re-validating alone is not enough: combine still carries the old fees
+    assert run(root, "validate", "--rerun-reason", "real Coinbase fees") == 0
+    assert run(root, "freeze") == 1
+    assert run(root, "combine") == 0
+    assert run(root, "freeze") == 0
+
+
+def test_freeze_refused_when_combine_fees_differ(root, monkeypatch, capsys):
+    _validated_and_combined(root)
+    monkeypatch.setattr(config, "PLACEHOLDER_FEES", False)
+    monkeypatch.setattr(config, "MAKER_FEE_BPS", config.MAKER_FEE_BPS + 1.0)
+    sel = selected(root)
+    sel["_validated_with"] = _stamp()  # validation matches, the combination does not
+    (root / "state" / "selected.json").write_text(json.dumps(sel))
+    capsys.readouterr()
+    assert run(root, "freeze") == 1
+    assert "fees/code changed since validation" in capsys.readouterr().err
+
+
+def test_freeze_refused_when_commit_changed_since_validation(root, monkeypatch, capsys):
+    _validated_and_combined(root)
+    monkeypatch.setattr(config, "PLACEHOLDER_FEES", False)
+    capsys.readouterr()
+    assert main(["--root", str(root), "freeze"], git_info=lambda: ("newer-commit", False)) == 1
+    assert "fees/code changed since validation; re-run validate and combine" in capsys.readouterr().err
+    assert not (root / "state" / "freeze.json").exists()
+
+
+def test_freeze_refused_without_validation_stamp(root, monkeypatch, capsys):
+    monkeypatch.setattr(config, "PLACEHOLDER_FEES", False)
+    _write_sel(root, {
+        "s1_hp_trend": {"params": {"window": 30}, "variant_id": 0, "status": "killed_at_validation"},
+        "_combination": {"status": "skipped", "reason": "no survivors"}}, stamp=False)
+    assert run(root, "freeze") == 1
+    assert "fees/code changed since validation" in capsys.readouterr().err
+
+
+def test_freeze_refused_when_validated_on_dirty_worktree(root, monkeypatch, capsys):
+    _validated_and_combined(root)
+    sel = selected(root)
+    sel["_validated_with"]["dirty"] = True
+    (root / "state" / "selected.json").write_text(json.dumps(sel))
+    monkeypatch.setattr(config, "PLACEHOLDER_FEES", False)
+    capsys.readouterr()
+    assert run(root, "freeze") == 1
+    assert "fees/code changed since validation" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------- M3: killed stays killed
+
+def test_validate_rerun_does_not_rejudge_killed(root):
+    assert run(root, "develop", "--strategy", "ma_btc", "--param", "fast=5", "--param", "slow=20") == 0
+    killed_record = {"checks": {"profitable": False, "drawdown_ok": True}, "values": {"total_return": -0.01}}
+    _write_sel(root, {
+        "s1_hp_trend": {"params": {"window": 30}, "variant_id": 0, "status": "killed_at_validation",
+                        "validation": killed_record},
+        "ma_btc": {"params": {"fast": 5, "slow": 20}, "variant_id": 0, "status": "selected"}})
+    assert run(root, "validate", "--rerun-reason", "real fees") == 0
+    sel = selected(root)
+    assert sel["s1_hp_trend"]["status"] == "killed_at_validation"
+    assert sel["s1_hp_trend"]["validation"] == killed_record
+    assert "reruns" not in sel["s1_hp_trend"]
+    assert sel["ma_btc"]["status"] in ("validated", "killed_at_validation")
+    html = (root / "reports" / "validation" / "report.html").read_text()
+    assert "s1_hp_trend: not re-judged (killed, no retries)" in html

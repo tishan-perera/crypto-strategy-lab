@@ -77,7 +77,7 @@ def main(argv: list[str] | None = None, git_info=None) -> int:
                 print(f"{name}: {'validated' if g.passed else 'killed_at_validation'}")
             print(f"report: {root / 'reports' / 'validation' / 'report.html'}")
         elif args.cmd == "combine":
-            comb = pipeline.combine(root, args.rerun_reason)
+            comb = pipeline.combine(root, args.rerun_reason, git_info=git_info)
             if comb["status"] == "fitted":
                 for k, w in comb["weights"].items():
                     print(f"{k}: {w:.3f}")

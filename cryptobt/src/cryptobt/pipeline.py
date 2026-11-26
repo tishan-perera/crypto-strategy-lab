@@ -357,6 +357,28 @@ def _refuse_if_frozen(guard: HoldoutGuard, reason: str, step: str) -> None:
         raise PipelineError(f"frozen: {step} after the freeze is refused; pass --rerun-reason to log a bug-fix re-run")
 
 
+STAMP_CHANGED = "fees/code changed since validation; re-run validate and combine"
+
+
+def _fees() -> dict:
+    return {"taker_bps": config.TAKER_FEE_BPS, "maker_bps": config.MAKER_FEE_BPS,
+            "slippage_bps": config.SLIPPAGE_BPS}
+
+
+def _stamp(guard: HoldoutGuard) -> dict:
+    """The costs and code a validate/combine result was produced with."""
+    commit, dirty = guard.git_info()
+    return {"fees": _fees(), "commit": commit, "dirty": bool(dirty)}
+
+
+def _check_stamps(sel: dict, commit: str) -> None:
+    """Freeze only what was validated and combined at the current fees and commit."""
+    for stamp in (sel.get("_validated_with"), sel.get("_combination")):
+        stamp = stamp or {}
+        if stamp.get("fees") != _fees() or stamp.get("commit") != commit or stamp.get("dirty", True):
+            raise PipelineError(STAMP_CHANGED)
+
+
 def _rerun_entry(stage: str, reason: str) -> dict:
     return {"at": _now(), "stage": stage, "reason": reason}
 
@@ -436,7 +458,11 @@ def validate(root: Path, rerun_reason: str | None = None, git_info: GitInfo = No
     gates: dict[str, GateResult] = {}
     rows, equity, dd = [], {}, {}
     devval: dict[str, pd.Series] = {}
+    # Killed at validation means killed, with no retries: a re-run never re-judges them.
+    not_rejudged = killed
     for n in names:
+        if n in not_rejudged:
+            continue
         was_decided = sel[n].get("status") in DECIDED
         full = evaluate(_build(n, sel[n]["params"]), DEV_VAL, _one_x(), guard, p.cache)
         val = slice_result(full, VALIDATION)
@@ -456,20 +482,23 @@ def validate(root: Path, rerun_reason: str | None = None, git_info: GitInfo = No
         equity[b], dd[b] = val.equity, _drawdown(val.equity)
 
     sel.pop("_combination", None)  # any earlier fit is stale now; combine must run again
+    sel["_validated_with"] = _stamp(guard)
     pd.DataFrame(devval).to_csv(p.devval, index_label="date")
     _write_json(p.selected, sel)
     notes = _common_notes(p)
     if reason:
         notes.append(f"Validation re-run after a fix: {reason}")
+    notes.extend(f"{n}: not re-judged (killed, no retries)" for n in not_rejudged)
     write_report(ReportData("validation", rows, equity, dd, notes), p.report_dir("validation"))
     return gates
 
 
-def combine(root: Path, rerun_reason: str | None = None) -> dict:
+def combine(root: Path, rerun_reason: str | None = None, git_info: GitInfo = None) -> dict:
     """Fit Kakushadze-Yu weights on survivors' DEV+VALIDATION daily returns."""
     p = Paths(Path(root))
     reason = (rerun_reason or "").strip()
-    _refuse_if_frozen(_guard(p, None), reason, "combine")
+    guard = _guard(p, git_info)
+    _refuse_if_frozen(guard, reason, "combine")
     sel = _load_selected(p)
     names = _strategy_names(sel)
     pending = [n for n in names if sel[n].get("status") not in DECIDED]
@@ -492,6 +521,7 @@ def combine(root: Path, rerun_reason: str | None = None) -> dict:
             comb = {"status": "fitted", "weights": weights, "fit_period": DEV_VAL.name}
     if reason:
         comb["rerun_reason"] = reason
+    comb.update(_stamp(guard))
     sel["_combination"] = comb
     _write_json(p.selected, sel)
     return comb
@@ -523,9 +553,13 @@ def freeze(root: Path, git_info: GitInfo = None) -> str:
     if "_combination" not in sel:
         raise PipelineError("run combine first")
     _check_combination(sel, [n for n in names if sel[n]["status"] == "validated"])
+    guard = _guard(p, git_info)
+    commit, dirty = guard.git_info()
+    if not dirty:  # a dirty worktree is refused by guard.freeze with its own message
+        _check_stamps(sel, commit)
     manifest = dict(sel)
     manifest.update(_trial_snapshot(p, names))
-    return _guard(p, git_info).freeze(manifest)
+    return guard.freeze(manifest)
 
 
 def holdout(root: Path, rerun_reason: str | None = None, git_info: GitInfo = None) -> dict[str, dict]:

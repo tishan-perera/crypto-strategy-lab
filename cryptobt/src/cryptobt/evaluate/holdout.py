@@ -104,6 +104,10 @@ class HoldoutGuard:
         self._freeze_hash = self.state_dir / "freeze.sha256"
         self._opened = self.state_dir / "holdout_opened.json"
 
+    def git_info(self) -> tuple[str, bool]:
+        """(HEAD commit, worktree dirty?) from this guard's git source (injectable in tests)."""
+        return self._git_info()
+
     @property
     def is_open(self) -> bool:
         return self._opened.exists()
