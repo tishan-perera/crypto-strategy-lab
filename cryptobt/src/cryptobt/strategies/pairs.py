@@ -38,6 +38,9 @@ def _pairs_signals(z: np.ndarray, beta: np.ndarray, ok: np.ndarray, z_entry: flo
 class PairsMeanReversion:
     freq = "1h"
     sized = True
+    # Size the pair as one unit (vol of the spread, same factor on both legs) so the
+    # hedge ratio survives sizing and the book stays market-neutral.
+    sizing = "unit"
 
     def __init__(self, leg_a: str = "ETHUSDT", leg_b: str = "BTCUSDT", beta_window: int = 720,
                  z_window: int = 720, z_entry: float = 2.0, z_exit: float = 0.5,

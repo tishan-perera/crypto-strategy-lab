@@ -37,13 +37,13 @@ from cryptobt.engine.metrics import (
     total_return,
     total_without_best_month,
 )
-from cryptobt.engine.sizing import vol_target_weights
+from cryptobt.engine.sizing import unit_vol_target_weights, vol_target_weights
 from cryptobt.engine.variants import VariantLog
 from cryptobt.evaluate.gates import GateResult, pass_bar, validation_gate
 from cryptobt.evaluate.holdout import HoldoutGuard
 from cryptobt.report.html import ReportData, StrategyRow, write_report
 from cryptobt.strategies import base as _registers_all  # noqa: F401  (package import registers every strategy)
-from cryptobt.strategies.base import REGISTRY, Strategy, family, pays_funding
+from cryptobt.strategies.base import REGISTRY, Strategy, family, pays_funding, sizing_mode
 
 BASELINES = ("buyhold_btc", "ma_btc")
 COMBINATION = "combination"
@@ -182,13 +182,19 @@ def _target_weights(
         bars = {s: df[df.index < end_exclusive] for s, df in bars.items()}
         funding = {s: f[f.index < end_exclusive] for s, f in funding.items()}
     signals = strategy.signals(bars, funding).reindex(columns=list(strategy.symbols))
-    if strategy.sized:
-        close = pd.DataFrame({s: bars[s]["close"] for s in strategy.symbols}).reindex(signals.index)
-        returns = close / close.shift(1) - 1.0
-        weights = vol_target_weights(signals, returns, BARS_PER_YEAR[strategy.freq])
-    else:
-        weights = signals.fillna(0.0)
-    return weights, bars, funding
+    return size_weights(strategy, signals, bars), bars, funding
+
+
+def size_weights(strategy: Strategy, signals: pd.DataFrame, bars: dict[str, pd.DataFrame]) -> pd.DataFrame:
+    """Signals -> target weights: vol-targeted per coin, or as one unit for
+    ``sizing == "unit"`` (pairs keep their hedge ratio), or raw when not ``sized``."""
+    if not strategy.sized:
+        return signals.fillna(0.0)
+    close = pd.DataFrame({s: bars[s]["close"] for s in strategy.symbols}).reindex(signals.index)
+    returns = close / close.shift(1) - 1.0
+    if sizing_mode(strategy) == "unit":
+        return unit_vol_target_weights(signals, returns, BARS_PER_YEAR[strategy.freq])
+    return vol_target_weights(signals, returns, BARS_PER_YEAR[strategy.freq])
 
 
 def slice_result(res: BacktestResult, period: Period) -> BacktestResult:

@@ -139,3 +139,93 @@ def test_family_pools_pairs_and_keeps_others_alone():
     # every registered name maps to a family, and only the pairs share one
     fams = {family(n) for n in REGISTRY}
     assert "s4_pairs" in fams and not any(f.startswith("s4_pairs_") for f in fams)
+
+
+# ---------------------------------------------------------------- unit sizing (I4)
+
+def _cointegrated_bars(n: int = 6000, beta: float = 1.5, seed: int = 3) -> dict[str, pd.DataFrame]:
+    """log a = beta * log b + stationary noise; b is a random walk (60% annual vol)."""
+    import math
+
+    rng = np.random.default_rng(seed)
+    idx = pd.date_range(START, periods=n, freq="1h", tz="UTC")
+    lb = np.log(100.0) + np.cumsum(0.6 / math.sqrt(8760) * rng.standard_normal(n))
+    u = np.zeros(n)
+    for i in range(1, n):
+        u[i] = 0.98 * u[i - 1] + 0.004 * rng.standard_normal()
+    la = beta * lb + u + 1.0
+    out = {}
+    for s, lx in (("SOLUSDT", la), ("BTCUSDT", lb)):
+        c = np.exp(lx)
+        out[s] = pd.DataFrame({"open": c, "high": c, "low": c, "close": c,
+                               "volume": 1.0, "stale": False}, index=idx)
+    return out
+
+
+def _sized(strategy, bars):
+    from cryptobt.pipeline import size_weights
+
+    return strategy.signals(bars, {}), size_weights(strategy, strategy.signals(bars, {}), bars)
+
+
+def _pairs_on(bars):
+    # a long beta window so the estimated hedge ratio is close to the true 1.5; the test
+    # is about sizing preserving the strategy's hedge, not about beta estimation error
+    return REGISTRY["s4_pairs_sol_btc"](beta_window=1500, z_window=300, z_entry=1.0, z_exit=0.2)
+
+
+def test_pairs_are_unit_sized():
+    assert REGISTRY["s4_pairs_sol_btc"]().sizing == "unit"
+
+
+def test_unit_sizing_keeps_signal_ratio_and_is_market_neutral():
+    bars = _cointegrated_bars()
+    strat = _pairs_on(bars)
+    sig, w = _sized(strat, bars)
+    a, b = strat.symbols
+    active = (w[a] != 0) & (w[b] != 0)
+    assert active.sum() > 1000
+    np.testing.assert_allclose((w[a] / w[b])[active], (sig[a] / sig[b])[active], rtol=1e-9)
+    assert (w.abs().sum(axis=1) <= 2.0 + 1e-9).all()
+
+    # realized correlation of the held book with leg B, within each spread state
+    close = pd.DataFrame({s: bars[s]["close"] for s in strat.symbols})
+    r = close / close.shift(1) - 1.0
+    book = (w.shift(1) * r).sum(axis=1)
+    state = np.sign(sig[a].shift(1))
+    for side in (1, -1):
+        m = (state == side) & active.shift(1, fill_value=False)
+        assert m.sum() > 500
+        assert abs(np.corrcoef(book[m], r[b][m])[0, 1]) < 0.1, side
+
+
+def test_per_coin_sizing_would_break_the_hedge():
+    """Control: the same signals sized per coin carry leg-B exposure (the I4 bug)."""
+    from cryptobt.engine.sizing import vol_target_weights
+
+    bars = _cointegrated_bars()
+    strat = _pairs_on(bars)
+    sig = strat.signals(bars, {})
+    close = pd.DataFrame({s: bars[s]["close"] for s in strat.symbols})
+    r = close / close.shift(1) - 1.0
+    w = vol_target_weights(sig, r, 8760)
+    book = (w.shift(1) * r).sum(axis=1)
+    state = np.sign(sig[strat.symbols[0]].shift(1))
+    m = (state == 1) & (w.shift(1).abs().sum(axis=1) > 0)
+    assert abs(np.corrcoef(book[m], r[strat.symbols[1]][m])[0, 1]) > 0.3
+
+
+def test_unit_sizing_targets_portfolio_vol():
+    """Constant signal on two independent coins: realized book vol is near the target."""
+    from cryptobt.config import TARGET_VOL
+    from cryptobt.engine.sizing import unit_vol_target_weights
+
+    rng = np.random.default_rng(0)
+    idx = pd.date_range(START, periods=4000, freq="1D", tz="UTC")
+    r = pd.DataFrame({"A": 0.03 * rng.standard_normal(4000), "B": 0.01 * rng.standard_normal(4000)}, index=idx)
+    sig = pd.DataFrame({"A": 0.5, "B": -1.0}, index=idx)
+    w = unit_vol_target_weights(sig, r, 365, lookback_bars=60)
+    assert (w.iloc[:59] == 0).all().all()  # no full window yet
+    book = (w.shift(1) * r).sum(axis=1).iloc[61:]
+    assert book.std() * np.sqrt(365) == pytest.approx(TARGET_VOL, rel=0.1)
+    np.testing.assert_allclose((w["A"] / w["B"]).iloc[60:], -0.5)
