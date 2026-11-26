@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 import pandas as pd
 
 from cryptobt.engine.backtest import BacktestResult
@@ -135,3 +136,71 @@ def test_pass_bar_zero_variance_holdout_dsr_is_zero():
     inp["holdout"] = make_result(pd.Series(0.001, index=idx))
     g = pass_bar(**inp)
     assert g.values["deflated_sharpe"] == 0.0
+
+
+# ---------------------------------------------------------------- final review fixes
+
+def test_pass_bar_drawdown_is_continuous_across_holdout_boundary():
+    """I1: a drawdown that starts in DEV+VAL and deepens in the holdout is measured whole."""
+    dv_idx = pd.date_range("2024-11-01", "2024-12-31", freq="D", tz="UTC")
+    dv = pd.Series(0.0, index=dv_idx)
+    dv.iloc[10] = 0.10    # new peak
+    dv.iloc[20] = -0.10   # ends 10% below that peak
+    h_idx = pd.date_range("2025-01-01", "2025-03-31", freq="D", tz="UTC")
+    h = pd.Series(0.0, index=h_idx)
+    h.iloc[5] = -0.12     # a further 12% fall: 1 - 0.9 * 0.88 = 20.8% from the peak
+    h.iloc[40] = 0.30
+    inp = good_inputs()
+    inp["dev_val"], inp["holdout"] = make_result(dv), make_result(h)
+    g = pass_bar(**inp)
+    assert g.values["max_drawdown"] == pytest.approx(1 - 0.9 * 0.88)
+    assert not g.checks["drawdown_ok"]
+    # each segment alone is under the limit; both stay visible for display
+    assert g.values["dev_val_max_drawdown"] == pytest.approx(0.10)
+    assert g.values["holdout_max_drawdown"] == pytest.approx(0.12)
+
+
+def _intraday_mean_reverting(seed: int = 0) -> pd.Series:
+    """Hourly returns whose daily totals are smooth but whose bars are noisy (alternating)."""
+    idx = pd.date_range("2025-01-01", "2025-12-31 23:00", freq="1h", tz="UTC")
+    rng = np.random.default_rng(seed)
+    n_days = len(idx) // 24
+    day_drift = 0.002 + 0.001 * rng.standard_normal(n_days)
+    alt = np.tile([0.01, -0.01], len(idx) // 2)
+    r = np.repeat(day_drift / 24, 24) + alt
+    return pd.Series(r, index=idx)
+
+
+def test_pass_bar_sharpe_gates_use_daily_compounded_returns():
+    """M2: every gate Sharpe is on UTC-day compounded returns annualized with 365."""
+    from cryptobt.config import BARS_PER_YEAR
+    from cryptobt.engine.metrics import daily_returns, sharpe
+
+    h = make_result(_intraday_mean_reverting(), freq="1h")
+    per_bar = sharpe(h.returns, BARS_PER_YEAR["1h"])
+    per_day = sharpe(daily_returns(h.returns), 365)
+    assert per_day > per_bar + 1.0  # the two disagree on this series
+    inp = good_inputs()
+    inp["holdout"] = h
+    inp["holdout_2x"] = h
+    # a baseline whose Sharpe sits between the per-bar and the daily figure
+    idx = pd.date_range("2025-01-01", "2025-12-31", freq="D", tz="UTC")
+    target = (per_bar + per_day) / 2
+    wig = 0.01 * np.sin(np.arange(len(idx)) * 1.7)
+    mean = target * wig.std(ddof=1) / np.sqrt(365)
+    inp["btc_bh_holdout"] = make_result(pd.Series(mean + wig, index=idx))
+    inp["ma_holdout"] = make_result(pd.Series(mean + wig, index=idx))
+    g = pass_bar(**inp)
+    assert g.values["holdout_sharpe_daily"] == pytest.approx(per_day)
+    assert g.values["holdout_sharpe"] == pytest.approx(per_bar)  # display stays per-bar
+    assert g.checks["beats_buyhold_sharpe"] and g.checks["beats_ma_sharpe"]
+
+
+def test_pass_bar_regimes_without_data_are_not_counted():
+    """M8: a regime with no data is None, not 0.0, and is not counted as positive."""
+    inp = good_inputs()
+    inp["dev_val"] = make_result(daily("2023-01-01", "2024-12-31", 0.001, 0.0005))
+    g = pass_bar(**inp)
+    assert g.values["regime_Bull"] is None and g.values["regime_Bear"] is None
+    assert g.values["regimes_positive"] == 1.0
+    assert not g.checks["regimes_ok"]

@@ -30,6 +30,7 @@ from cryptobt.data.binance import download_all
 from cryptobt.data.load import load_bars, load_funding, slice_period
 from cryptobt.engine.backtest import BacktestResult, CostModel, run_backtest
 from cryptobt.engine.metrics import (
+    daily_returns,
     max_drawdown,
     regime_totals,
     sharpe,
@@ -231,13 +232,6 @@ def evaluate(
     Raises HoldoutNotOpen if the period overlaps HOLDOUT and the guard is not open.
     """
     return evaluate_many(strategy, period, [costs], guard, cache_dir)[0]
-
-
-def daily_returns(returns: pd.Series) -> pd.Series:
-    """Compound per-bar returns into UTC calendar-day returns."""
-    if returns.empty:
-        return returns
-    return (1.0 + returns).resample("1D").prod() - 1.0
 
 
 def _synthetic_result(returns: pd.Series) -> BacktestResult:

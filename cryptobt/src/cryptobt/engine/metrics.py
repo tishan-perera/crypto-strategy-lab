@@ -41,14 +41,30 @@ def total_without_best_month(returns: pd.Series) -> float:
     return float(monthly.drop(monthly.idxmax()).prod() - 1.0)
 
 
-def regime_totals(returns: pd.Series, regimes: Sequence[Period]) -> dict[str, float]:
-    """Compounded return within each regime, keyed by name (0.0 if no data)."""
-    out: dict[str, float] = {}
+def daily_returns(returns: pd.Series) -> pd.Series:
+    """Compound per-bar returns into UTC calendar-day returns."""
+    if returns.empty:
+        return returns
+    return (1.0 + returns).resample("1D").prod() - 1.0
+
+
+def daily_sharpe(returns: pd.Series) -> float:
+    """Sharpe on UTC-day compounded returns, annualized with 365 (same basis at any bar size)."""
+    return sharpe(daily_returns(returns), 365)
+
+
+def regime_totals(returns: pd.Series, regimes: Sequence[Period]) -> dict[str, float | None]:
+    """Compounded return within each regime, keyed by name.
+
+    None when the series has no rows in that regime (shown as "n/a"); 0.0 only for real
+    zero returns.
+    """
+    out: dict[str, float | None] = {}
     for p in regimes:
         mask = returns.index >= p.start
         if p.end_exclusive is not None:
             mask &= returns.index < p.end_exclusive
-        out[p.name] = total_return(returns[mask])
+        out[p.name] = total_return(returns[mask]) if mask.any() else None
     return out
 
 

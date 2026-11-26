@@ -9,6 +9,7 @@ from cryptobt.config import REGIMES
 from cryptobt.engine.metrics import (
     deflated_sharpe,
     max_drawdown,
+    daily_returns,
     regime_totals,
     sharpe,
     total_return,
@@ -58,10 +59,23 @@ def test_regime_totals_keys_match_regimes():
     assert out["Bull"] == pytest.approx(1.001**bull_days - 1)
 
 
-def test_regime_totals_empty_regime_is_zero():
+def test_regime_totals_empty_regime_is_none():
     idx = pd.date_range("2021-01-01", "2021-01-10", freq="D", tz="UTC")
     out = regime_totals(pd.Series(0.01, index=idx), REGIMES)
-    assert out["Bear"] == 0.0
+    assert out["Bear"] is None  # no data in the slice (M8)
+    assert out["Bull"] > 0
+
+
+def test_regime_totals_real_zero_returns_stay_zero():
+    idx = pd.date_range("2021-12-01", "2021-12-10", freq="D", tz="UTC")
+    out = regime_totals(pd.Series(0.0, index=idx), REGIMES)
+    assert out["Bear"] == 0.0 and out["Bull"] is None
+
+
+def test_daily_returns_compounds_to_utc_days():
+    idx = pd.date_range("2024-01-01", periods=48, freq="1h", tz="UTC")
+    d = daily_returns(pd.Series(0.01, index=idx))
+    assert len(d) == 2 and d.iloc[0] == pytest.approx(1.01**24 - 1)
 
 
 def test_deflated_sharpe_single_trial_equals_psr():

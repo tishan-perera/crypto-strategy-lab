@@ -90,6 +90,11 @@ def _num(v: object, nd: int = 2) -> str:
     return DASH if _missing(v) else f"{float(v):.{nd}f}"  # type: ignore[arg-type]
 
 
+def _regime_pct(v: object) -> str:
+    """A regime with no data in the slice shows "n/a"; a real 0.0 shows 0.0%."""
+    return "n/a" if _missing(v) else _pct(v)
+
+
 def _int(v: object) -> str:
     return DASH if _missing(v) else str(int(v))  # type: ignore[arg-type]
 
@@ -303,7 +308,7 @@ def _table(rows: list[StrategyRow]) -> str:
     th = "".join(f'<th scope="col"{" class=n" if c else ""}>{_esc(h)}</th>' for h, c in heads)
     body = []
     for r in rows:
-        reg = "".join(f"<span>{_pct(v)}</span>" for v in _regime_values(r.regimes))
+        reg = "".join(f"<span>{_regime_pct(v)}</span>" for v in _regime_values(r.regimes))
         cls = ' class="base"' if r.name in BASELINE_NAMES else ""
         body.append(
             f"<tr{cls}><td class=\"name\">{_esc(r.name)}</td>"
@@ -346,7 +351,7 @@ def build_html(data: ReportData, generated: date | None = None) -> str:
 <p class="summary">{_esc(_summary(data.rows))}</p>
 {banner}
 <section class="card"><h2>Strategy comparison</h2>
-<p class="sub">Each row is one strategy. Percentages are shown to one decimal place; dashes mean no value was available.</p>
+<p class="sub">Each row is one strategy. Percentages are shown to one decimal place; dashes mean no value was available, and n/a in a regime column means the period has no data in that regime.</p>
 {_table(data.rows)}</section>
 <section class="card"><h2>How the money would have grown</h2>
 <p class="sub">Growth of 1, each line starting from its first day of data. Log scale, so equal percentage moves look equal.</p>

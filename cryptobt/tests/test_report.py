@@ -72,7 +72,14 @@ def test_missing_values_render_as_dash(tmp_path):
     html = write_report(_data([r]), tmp_path).read_text()
     body = re.sub(r"data:[^)]*", "", html)  # ignore embedded font bytes
     assert "None" not in body and "nan" not in body.lower()
-    assert html.count("—") >= 5
+    assert html.count("—") >= 4
+    assert body.count("<span>n/a</span>") == 2  # regimes without data (M8)
+
+
+def test_regime_without_data_is_na_but_real_zero_is_zero(tmp_path):
+    r = _row(regimes={"Bull": None, "Bear": 0.0, "Recovery/chop": 0.03})
+    body = _strip_fonts(write_report(_data([r]), tmp_path).read_text())
+    assert "<span>n/a</span><span>0.0%</span><span>3.0%</span>" in body
 
 
 def _strip_fonts(html):
