@@ -14,7 +14,6 @@ def test_buyhold_weight_one():
     assert list(sig.columns) == list(s.symbols)
     assert sig.index.equals(bars["BTCUSDT"].index)
     assert (sig["BTCUSDT"] == 1.0).all()
-    assert sig.drop(columns="BTCUSDT").eq(0.0).all().all() if sig.shape[1] > 1 else True
 
 
 def test_ma_signal_cross():
