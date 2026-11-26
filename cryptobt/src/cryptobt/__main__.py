@@ -48,12 +48,31 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("rehearse", parents=[common],
                    help="run the holdout code path on 2024 data without opening the holdout")
     sub.add_parser("basis", parents=[common], help="Coinbase vs Binance venue gap check")
+    r = sub.add_parser("replay", parents=[common],
+                       help="replay the holdout survivor through the bot loop and find the minimum capital")
+    r.add_argument("--strategy", default=pipeline.REPLAY_STRATEGY)
     return ap
 
 
 def _fmt(metrics: dict) -> str:
     return (f"sharpe {metrics['sharpe']:.2f}  total_return {metrics['total_return'] * 100:.1f}%  "
             f"max_drawdown {metrics['max_drawdown'] * 100:.1f}%")
+
+
+def _replay_lines(data: dict) -> list[str]:
+    mc = data["min_capital"]
+    cap, limit = data["replay_capital"], data["max_drawdown_limit"] * 100
+    ref = data["reference_capital"]
+    if data["drawdown_500_ok"]:
+        dd = f"${cap:,.0f} drawdown: within the {limit:.0f}% limit in every period"
+    else:
+        dd = f"${cap:,.0f} drawdown: over the {limit:.0f}% limit in at least one period (needs a human)"
+    return [
+        "minimum capital: " + (f"${mc:,.0f}" if mc is not None else "none on the grid"),
+        dd,
+        f"reference run (${ref:,.0f}): " + ("tracks the harness" if data["reference_tracks"]
+                                           else "does not track the harness; explain before paper trading"),
+    ]
 
 
 def main(argv: list[str] | None = None, git_info=None) -> int:
@@ -105,6 +124,11 @@ def main(argv: list[str] | None = None, git_info=None) -> int:
                     print(f"{k}: mean {v['mean_abs_bps']:.1f} bps, p95 {v['p95_abs_bps']:.1f} bps")
             else:
                 print(f"basis check unavailable: {data['reason']}")
+        elif args.cmd == "replay":
+            data = pipeline.replay(root, args.strategy, git_info=git_info)
+            for line in _replay_lines(data):
+                print(line)
+            print(f"report: {root / 'reports' / 'replay' / 'report.html'}")
     except _EXPECTED as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

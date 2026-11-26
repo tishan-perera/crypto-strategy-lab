@@ -9,6 +9,7 @@ Everything lives under one root directory:
   state/freeze_history.jsonl  one line per freeze
   state/rehearsal_verdicts.json  verdicts of the holdout rehearsal on 2024
   state/basis.json       Coinbase vs Binance venue gap check
+  state/replay.json      stage 3 bot replay vs the harness, minimum capital
   reports/<stage>/report.html
 """
 from __future__ import annotations
@@ -17,7 +18,7 @@ import ast
 import json
 import os
 from collections.abc import Mapping, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -45,6 +46,7 @@ from cryptobt.evaluate.gates import GateResult, pass_bar, validation_gate
 from cryptobt.evaluate import holdout as holdout_guard
 from cryptobt.evaluate.holdout import HoldoutGuard
 from cryptobt.report.html import ReportData, StrategyRow, write_report
+from cryptobt.report.replay_html import ReplayReport, ReplayRow, tracking_definition, write_replay_report
 from cryptobt.strategies import base as _registers_all  # noqa: F401  (package import registers every strategy)
 from cryptobt.strategies.base import REGISTRY, Strategy, family, pays_funding, sizing_mode
 
@@ -107,6 +109,10 @@ class Paths:
     @property
     def rehearsal_verdicts(self) -> Path:
         return self.state / "rehearsal_verdicts.json"
+
+    @property
+    def replay(self) -> Path:
+        return self.state / "replay.json"
 
     def report_dir(self, stage: str) -> Path:
         return self.root / "reports" / stage
@@ -735,6 +741,216 @@ def rehearse(root: Path) -> dict[str, dict]:
              "The holdout guard was not touched, and bars from 2025 on are dropped before any signal is computed."]
     return _final_run(p, manifest, strategies, REHEARSAL_PERIOD, DEV, guard, "rehearsal",
                       p.rehearsal_verdicts, banner=REHEARSAL_BANNER, extra_notes=notes)
+
+
+# ---------------------------------------------------------------- stage 3 replay
+
+REPLAY_STRATEGY = "s1_hp_trend"
+
+
+def _jsonable(obj: object) -> object:
+    """Strict-JSON copy: NaN and infinities become null, numpy scalars become Python ones."""
+    if isinstance(obj, Mapping):
+        return {str(k): _jsonable(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_jsonable(v) for v in obj]
+    if isinstance(obj, np.generic):
+        obj = obj.item()
+    if isinstance(obj, float) and not np.isfinite(obj):
+        return None
+    return obj
+
+
+def _write_strict_json(path: Path, obj: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + f".tmp{os.getpid()}")
+    tmp.write_text(json.dumps(_jsonable(obj), indent=2, sort_keys=True, allow_nan=False))
+    os.replace(tmp, path)
+
+
+def _replay_refusals(p: Paths, guard: HoldoutGuard, name: str) -> dict:
+    """The frozen params of ``name``, after every refusal that needs no heavy work."""
+    if not guard.is_frozen:
+        raise PipelineError("no freeze recorded; freeze first (`python -m cryptobt freeze`)")
+    try:
+        manifest = guard.frozen_manifest()
+    except holdout_guard.HoldoutNotFrozen as e:
+        raise PipelineError(f"{e}; freeze first") from e
+    except holdout_guard.FreezeTampered as e:
+        raise PipelineError(str(e)) from e
+    if name not in _strategy_names(manifest):
+        raise PipelineError(f"{name} is not in the frozen manifest")
+    verdicts = json.loads(p.verdicts.read_text()) if p.verdicts.exists() else {}
+    label = (verdicts.get(name) or {}).get("label")
+    if label != "pass":
+        raise PipelineError(f"{name} did not pass the holdout (verdict: {label or 'none recorded'}); "
+                            "only a holdout survivor is replayed")
+    return dict(manifest[name]["params"])
+
+
+def _equity_drawdown(equity: pd.Series, capital: float) -> float:
+    """Max drawdown of the 15-minute equity rebased to 1, the starting capital counted as the first peak."""
+    curve = np.concatenate([[1.0], equity.to_numpy(dtype=float) / capital])
+    peak = np.maximum.accumulate(curve)
+    return float(np.nanmax(1.0 - curve / peak))
+
+
+def _mean(s: pd.Series) -> float:
+    return float(s.mean()) if len(s) else float("nan")
+
+
+def _run_record(period: Period, capital: float, reference: bool, res, track) -> dict:
+    return {
+        "period": period.name,
+        "capital": float(capital),
+        "reference": reference,
+        "total_return": total_return(res.daily_returns),
+        "daily_sharpe": sharpe(res.daily_returns, 365),
+        "max_drawdown": _equity_drawdown(res.equity, capital),
+        "fees_paid": res.fees_paid,
+        "funding_paid": res.funding_paid,
+        "untradable_days": int(res.untradable_days),
+        "mean_intended_gross": _mean(res.intended_gross),
+        "mean_actual_gross": _mean(res.actual_gross),
+        "loss_limit_days": int(res.loss_limit_days),
+        "rejected_orders": int(res.rejected_orders),
+        "tracking": asdict(track),
+    }
+
+
+def _replay_notes(include_holdout: bool) -> list[str]:
+    ticks = ", ".join(f"{s.removesuffix('USDT')} {t:g}" for s, t in config.COINBASE_TICKS.items())
+    sizes = ", ".join(f"{s.removesuffix('USDT')} {size:g}" for s, (size, _) in config.COINBASE_CONTRACTS.items())
+    notes = [
+        f"Tick sizes per contract ({ticks}) are taken from the contract specifications; verify them "
+        "against Coinbase before trading live.",
+        f"Contract sizes: {sizes}. Orders are whole contracts, minimum 1; gross exposure is capped at "
+        f"{config.GROSS_CAP:g}x of equity after rounding, and the venue leverage cap is "
+        f"{config.VENUE_LEVERAGE_CAP:g}x.",
+        "Funding uses Binance rates as a proxy for Coinbase funding; a long pays when the rate is "
+        "positive, the same as the harness.",
+        f"Fees are charged in dollars per contract per side: the larger of {config.COMMISSION_BPS / 100:g}% of "
+        f"contract notional and ${config.COMMISSION_MIN_USD:.2f}, plus a ${config.EXCHANGE_FEE_USD:.2f} "
+        f"exchange fee, with {config.SLIPPAGE_BPS:g} bps slippage applied against each fill. The harness "
+        "charges the same rule as fixed bps per coin at 2026-10-31 prices.",
+        "Daily targets were recomputed live each day from the strategy's own signal and sizing code on "
+        "trailing data only. They do not depend on capital, so each period's targets were computed once "
+        "and reused for every capital.",
+        f"The {config.DAILY_LOSS_LIMIT * 100:g}% daily loss limit is checked on every 15-minute bar; after a "
+        "breach the bot flattens at the next bar's open and stays flat until 00:00 UTC.",
+        "Mean actual gross is measured at bar-open prices on each day's rebalance; mean intended gross is "
+        "the sum of absolute target weights. An untradable day has a non-zero target but rounds to zero "
+        "contracts in every coin.",
+        "The harness reference is the research backtest of the same frozen strategy at 1x costs on daily "
+        "bars over the same period.",
+    ]
+    if include_holdout:
+        notes.append("The holdout has been opened, so the holdout period is replayed too.")
+    return notes
+
+
+def replay(root: Path, strategy_name: str = REPLAY_STRATEGY, git_info: GitInfo = None) -> dict:
+    """Replay the frozen holdout survivor through the 15-minute bot loop on a simulated Coinbase
+    exchange, compare it with the harness and search the capital grid for the minimum capital.
+
+    Writes ``state/replay.json`` and ``reports/replay/report.html`` only after every run succeeded.
+    """
+    # Imported here: cryptobt.bot.targets imports this module at load time.
+    from cryptobt.bot.compare import min_capital, tracking
+    from cryptobt.bot.loop import record_targets, replay as bot_replay
+
+    p = Paths(Path(root))
+    guard = _guard(p, git_info)
+    params = _replay_refusals(p, guard, strategy_name)
+    strategy = _build(strategy_name, params)
+    commit = guard.git_info()[0]
+
+    grid = [float(c) for c in config.CAPITAL_GRID]
+    replay_capital = float(config.REPLAY_CAPITAL)
+    capitals = sorted(set(grid) | {replay_capital})
+    reference_capital = float(config.REFERENCE_CAPITAL)
+    periods = [DEV, VALIDATION] + ([HOLDOUT] if guard.is_open else [])
+
+    bars15 = load_bars(strategy.symbols, "15min", p.cache)
+    funding = load_funding(strategy.symbols, p.cache)
+
+    runs: list[dict] = []
+    by_capital: dict[float, dict[str, object]] = {c: {} for c in grid}
+    ref_tracks: list[bool] = []
+    dd_failed: list[str] = []
+    equity: dict[str, dict[str, pd.Series]] = {}
+    curves: dict[str, dict[float, pd.Series]] = {}
+    harness_daily: dict[str, pd.Series] = {}
+    for period in periods:
+        harness = evaluate(strategy, period, _one_x(), guard, p.cache)
+        h_daily = daily_returns(harness.returns)
+        harness_daily[period.name] = h_daily
+        targets = record_targets(strategy, bars15, funding, period.start, period.end_exclusive)
+        curves[period.name] = {}
+        for capital, reference in [(reference_capital, True)] + [(c, False) for c in capitals]:
+            res = bot_replay(strategy, bars15, funding, capital, period.start, period.end_exclusive,
+                             targets=targets)
+            track = tracking(res.daily_returns, h_daily)
+            rec = _run_record(period, capital, reference, res, track)
+            runs.append(rec)
+            if reference:
+                ref_tracks.append(track.tracks)
+                continue
+            curves[period.name][capital] = res.equity
+            if capital in by_capital:
+                by_capital[capital][period.name] = track
+            if capital == replay_capital and not rec["max_drawdown"] <= config.MAX_DRAWDOWN_LIMIT:
+                dd_failed.append(period.name)
+
+    min_cap = min_capital(by_capital)
+    reference_tracks = bool(ref_tracks) and all(ref_tracks)
+    drawdown_ok = not dd_failed
+
+    for period in periods:
+        lines = {f"${replay_capital:,.0f}": curves[period.name][replay_capital]}
+        if min_cap is not None and min_cap != replay_capital:
+            lines[f"${min_cap:,.0f} (minimum capital)"] = curves[period.name][min_cap]
+        lines["harness (1x costs)"] = (1.0 + harness_daily[period.name]).cumprod()
+        equity[period.name] = lines
+
+    data = {
+        "strategy": strategy_name,
+        "params": params,
+        "periods": [{"name": pr.name, "start": pr.start.date().isoformat(),
+                     "end": None if pr.end is None else pr.end.date().isoformat()} for pr in periods],
+        "capital_grid": grid,
+        "replay_capital": replay_capital,
+        "reference_capital": reference_capital,
+        "runs": runs,
+        "min_capital": min_cap,
+        "reference_tracks": reference_tracks,
+        "drawdown_500_ok": drawdown_ok,
+        "max_drawdown_limit": config.MAX_DRAWDOWN_LIMIT,
+        "tracking_definition": tracking_definition(config.TRACK_MIN_CORR, config.TRACK_MAX_ANN_DIFF),
+        "commit": commit,
+        "generated_at": _now(),
+    }
+    data = _jsonable(data)
+
+    rows = [ReplayRow(
+        period=r["period"], capital=r["capital"], reference=r["reference"],
+        total_return=r["total_return"], daily_sharpe=r["daily_sharpe"], max_drawdown=r["max_drawdown"],
+        fees_paid=r["fees_paid"], funding_paid=r["funding_paid"], untradable_days=r["untradable_days"],
+        mean_intended_gross=r["mean_intended_gross"], mean_actual_gross=r["mean_actual_gross"],
+        loss_limit_days=r["loss_limit_days"], rejected_orders=r["rejected_orders"],
+        corr=r["tracking"]["corr"], ann_diff=r["tracking"]["ann_diff"], tracks=r["tracking"]["tracks"],
+    ) for r in data["runs"]]
+    report = ReplayReport(
+        strategy=strategy_name, params=params, commit=commit, periods=[pr.name for pr in periods],
+        capitals=capitals, reference_capital=reference_capital, rows=rows, equity=equity,
+        min_capital=min_cap, reference_tracks=reference_tracks, drawdown_500_ok=drawdown_ok,
+        max_drawdown_limit=config.MAX_DRAWDOWN_LIMIT, notes=_replay_notes(guard.is_open),
+        track_min_corr=config.TRACK_MIN_CORR, track_max_ann_diff=config.TRACK_MAX_ANN_DIFF,
+        replay_capital=replay_capital, failed_periods=dd_failed,
+    )
+    write_replay_report(report, p.report_dir("replay"))
+    _write_strict_json(p.replay, data)
+    return data
 
 
 # ---------------------------------------------------------------- basis check
