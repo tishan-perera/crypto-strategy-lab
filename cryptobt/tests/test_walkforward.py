@@ -97,3 +97,12 @@ def test_variant_log_count_and_sharpes(tmp_path):
     assert len(rows) == 4
     assert set(rows[0]) == {"ts", "strategy", "params", "period", "metrics"}
     assert pd.Timestamp(rows[0]["ts"]).tzinfo is not None
+
+
+def test_variant_log_rows_in_order(tmp_path):
+    from cryptobt.engine.variants import VariantLog
+    log = VariantLog(tmp_path / "v.jsonl")
+    log.record("a", {"k": 1}, "development", {"sharpe": 1.0})
+    log.record("b", {"k": 9}, "development", {"sharpe": 0.0})
+    log.record("a", {"k": 2}, "development", {"sharpe": 2.0})
+    assert [r["params"]["k"] for r in log.rows("a")] == [1, 2]

@@ -181,3 +181,15 @@ def test_default_git_info_counts_untracked_files(monkeypatch):
     monkeypatch.setattr(holdout.subprocess, "run", fake)
     assert holdout.default_git_info() == ("deadbeef", True)
     assert not any("--untracked-files=no" in c for c in calls)
+
+
+def test_frozen_manifest_returns_verified_manifest(tmp_path):
+    from cryptobt.evaluate.holdout import FreezeTampered, HoldoutGuard
+    g = HoldoutGuard(tmp_path, git_info=lambda: ("c0ffee", False))
+    g.freeze({"a": {"params": {"x": 1}}})
+    assert g.frozen_manifest() == {"a": {"params": {"x": 1}}}
+    f = tmp_path / "freeze.json"
+    f.write_text(f.read_text().replace('"x": 1', '"x": 2'))
+    import pytest as _pytest
+    with _pytest.raises(FreezeTampered):
+        g.frozen_manifest()

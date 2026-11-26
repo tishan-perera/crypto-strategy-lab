@@ -36,6 +36,10 @@ class VariantLog:
                     out.append(row)
         return out
 
+    def rows(self, strategy: str) -> list[dict]:
+        """Every record for ``strategy`` in log order (index = variant id)."""
+        return self._rows(strategy)
+
     def count(self, strategy: str) -> int:
         return len(self._rows(strategy))
 

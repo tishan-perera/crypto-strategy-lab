@@ -1,0 +1,393 @@
+"""End-to-end pipeline and CLI tests on a synthetic Binance-format cache."""
+from __future__ import annotations
+
+import io
+import json
+import zipfile
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from cryptobt import config, pipeline
+from cryptobt.__main__ import main
+from cryptobt.config import DEV, HOLDOUT, VALIDATION, Period
+from cryptobt.engine.backtest import CostModel
+from cryptobt.evaluate.holdout import HoldoutGuard
+from cryptobt.strategies.base import REGISTRY
+
+SYMS = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT")
+FIRST, LAST = pd.Timestamp("2021-01-01", tz="UTC"), pd.Timestamp("2025-04-01", tz="UTC")
+
+
+def _zip(name: str, text: str) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr(name, text)
+    return buf.getvalue()
+
+
+def build_cache(cache: Path) -> None:
+    """15m klines and 8h funding, 2021-01 .. 2025-03, as monthly Binance zips.
+
+    Low-vol upward drift per symbol so trend strategies have something to find.
+    """
+    idx = pd.date_range(FIRST, LAST, freq="15min", tz="UTC", inclusive="left")
+    step = 15 / (365 * 24 * 60)
+    rng = np.random.default_rng(7)
+    fidx = pd.date_range(FIRST, LAST, freq="8h", tz="UTC", inclusive="left")
+    for i, s in enumerate(SYMS):
+        vol, drift = 0.35 + 0.05 * i, 0.6 - 0.1 * i
+        r = (drift - 0.5 * vol**2) * step + vol * np.sqrt(step) * rng.standard_normal(len(idx))
+        close = 100.0 * np.exp(np.cumsum(r))
+        open_ = np.concatenate([[100.0], close[:-1]])
+        df = pd.DataFrame({
+            "open_time": idx.as_unit("ns").asi8 // 1_000_000, "open": open_,
+            "high": np.maximum(open_, close) * 1.001, "low": np.minimum(open_, close) * 0.999,
+            "close": close, "volume": 1.0,
+        })
+        for c in ("close_time", "quote_volume", "count", "tbv", "tbqv", "ignore"):
+            df[c] = 0
+        months = idx.tz_localize(None).to_period("M")
+        kd = cache / "klines" / s
+        kd.mkdir(parents=True)
+        for p, part in df.groupby(months):
+            name = f"{s}-15m-{p.year}-{p.month:02d}"
+            (kd / f"{name}.zip").write_bytes(_zip(name + ".csv", part.to_csv(index=False, header=False)))
+        f = pd.DataFrame({
+            "calc_time": fidx.as_unit("ns").asi8 // 1_000_000, "interval": 8,
+            "rate": 1e-4 + 1e-4 * rng.standard_normal(len(fidx)),
+        })
+        fd = cache / "funding" / s
+        fd.mkdir(parents=True)
+        for p, part in f.groupby(fidx.tz_localize(None).to_period("M")):
+            name = f"{s}-fundingRate-{p.year}-{p.month:02d}"
+            (fd / f"{name}.zip").write_bytes(_zip(name + ".csv", part.to_csv(index=False, header=False)))
+
+
+@pytest.fixture(scope="session")
+def shared_cache(tmp_path_factory):
+    cache = tmp_path_factory.mktemp("cache") / "data_cache"
+    build_cache(cache)
+    return cache
+
+
+@pytest.fixture
+def root(tmp_path, shared_cache):
+    r = tmp_path / "work"
+    r.mkdir()
+    (r / "data_cache").symlink_to(shared_cache, target_is_directory=True)
+    return r
+
+
+def fake_git():
+    return ("abc123", False)
+
+
+def run(root: Path, *args: str) -> int:
+    return main(["--root", str(root), *args], git_info=fake_git)
+
+
+def selected(root: Path) -> dict:
+    return json.loads((root / "state" / "selected.json").read_text())
+
+
+TEST_STRATS = {
+    "s1_hp_trend": ["window=30"],
+    "s5_funding": ["z_window=240", "z_entry=1.5"],
+}
+
+
+def develop_and_select(root: Path) -> None:
+    for name, params in TEST_STRATS.items():
+        args = []
+        for p in params:
+            args += ["--param", p]
+        assert run(root, "develop", "--strategy", name, *args) == 0
+        assert run(root, "select", "--strategy", name, "--variant-id", "0") == 0
+
+
+# ---------------------------------------------------------------- brief's five
+
+def test_full_pipeline_on_synthetic(root, monkeypatch, capsys):
+    develop_and_select(root)
+    out = capsys.readouterr().out
+    assert "variant id: 0" in out and "sharpe" in out
+
+    assert run(root, "validate") == 0
+    assert (root / "reports" / "validation" / "report.html").exists()
+    sel = selected(root)
+    for name in TEST_STRATS:
+        assert sel[name]["status"] in ("validated", "killed_at_validation")
+    survivors = [n for n in TEST_STRATS if sel[n]["status"] == "validated"]
+    assert survivors, "fixture should leave at least one survivor"
+    devval = pd.read_csv(root / "state" / "devval_returns.csv", index_col=0, parse_dates=True)
+    assert sorted(devval.columns) == sorted(survivors)
+
+    assert run(root, "combine") == 0
+    comb = selected(root)["_combination"]
+    assert set(comb["weights"]) == set(survivors)
+    assert sum(abs(w) for w in comb["weights"].values()) == pytest.approx(1.0)
+
+    monkeypatch.setattr(config, "PLACEHOLDER_FEES", False)
+    assert run(root, "freeze") == 0
+    assert (root / "state" / "freeze.json").exists()
+
+    assert run(root, "holdout") == 0
+    report = root / "reports" / "holdout" / "report.html"
+    assert report.exists()
+    html = report.read_text()
+    verdicts = json.loads((root / "state" / "holdout_verdicts.json").read_text())
+    for name in survivors + ["combination"]:
+        assert verdicts[name]["label"] in ("pass", "fail", "fragile")
+        assert name in html
+    for b in ("buyhold_btc", "ma_btc"):
+        assert b in verdicts and b in html
+    assert "Funding uses Binance rates as a proxy for Coinbase funding." in html
+    assert "Rebalancing back to target weights each bar is not charged" in html
+    assert f"Fees are {config.TAKER_FEE_BPS:g}/{config.SLIPPAGE_BPS:g} bps." in html
+    assert "Maker-fee scenario" in html
+    assert "re-run" not in html.lower()
+
+    # opening again needs a reason, which then labels the report
+    assert run(root, "holdout") == 1
+    assert run(root, "holdout", "--rerun-reason", "fix sizing bug") == 0
+    assert "holdout re-run after fix" in report.read_text()
+
+
+def test_freeze_refused_with_placeholder_fees(root, capsys):
+    assert config.PLACEHOLDER_FEES is True
+    assert run(root, "freeze") == 1
+    assert "replace placeholder Coinbase fees in config.py first" in capsys.readouterr().err
+    assert not (root / "state" / "freeze.json").exists()
+
+
+def test_validate_twice_refused(root, capsys):
+    assert run(root, "develop", "--strategy", "s1_hp_trend", "--param", "window=30") == 0
+    assert run(root, "select", "--strategy", "s1_hp_trend", "--variant-id", "0") == 0
+    assert run(root, "validate") == 0
+    first = selected(root)["s1_hp_trend"]["status"]
+    capsys.readouterr()
+    assert run(root, "validate") == 1
+    assert "already" in capsys.readouterr().err
+    assert selected(root)["s1_hp_trend"]["status"] == first
+    assert run(root, "validate", "--rerun-reason", "fixed a loader bug") == 0
+    entry = selected(root)["s1_hp_trend"]
+    assert entry["status"] == first
+    assert entry["reruns"][0]["reason"] == "fixed a loader bug"
+
+
+def test_evaluate_holdout_requires_open_guard(root):
+    guard = HoldoutGuard(root / "state", git_info=fake_git)
+    strat = REGISTRY["buyhold_btc"]()
+    costs = CostModel(config.TAKER_FEE_BPS, config.SLIPPAGE_BPS)
+    with pytest.raises(pipeline.HoldoutNotOpen):
+        pipeline.evaluate(strat, HOLDOUT, costs, guard, root / "data_cache")
+    # a period that merely touches the holdout is refused too
+    spill = Period("spill", pd.Timestamp("2024-12-01", tz="UTC"), pd.Timestamp("2025-01-05", tz="UTC"))
+    with pytest.raises(pipeline.HoldoutNotOpen):
+        pipeline.evaluate(strat, spill, costs, guard, root / "data_cache")
+    res = pipeline.evaluate(strat, VALIDATION, costs, guard, root / "data_cache")
+    assert res.returns.index[0] >= VALIDATION.start
+    assert res.returns.index[-1] < VALIDATION.end_exclusive
+
+
+def test_basis_unavailable_does_not_fail(root, monkeypatch, capsys):
+    import requests
+
+    def boom(*a, **kw):
+        raise requests.ConnectionError("no network")
+
+    monkeypatch.setattr(requests, "get", boom)
+    assert run(root, "basis") == 0
+    data = json.loads((root / "state" / "basis.json").read_text())
+    assert data["status"] == "unavailable" and "no network" in data["reason"]
+    assert "basis check unavailable" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- extra coverage
+
+class _Resp:
+    def __init__(self, payload, status=200):
+        self._p, self.status_code = payload, status
+
+    def json(self):
+        return self._p
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            import requests
+            raise requests.HTTPError(f"HTTP {self.status_code}")
+
+
+def test_basis_auth_required_is_unavailable(root, monkeypatch):
+    import requests
+    monkeypatch.setattr(requests, "get", lambda *a, **kw: _Resp({"error": "unauthorized"}, 401))
+    assert run(root, "basis") == 0
+    assert json.loads((root / "state" / "basis.json").read_text())["status"] == "unavailable"
+
+
+def test_basis_computes_mean_and_p95(root, monkeypatch):
+    import requests
+
+    from cryptobt.data.load import load_bars
+    daily = load_bars(["BTCUSDT", "ETHUSDT"], "1D", root / "data_cache")
+    products = {"products": [
+        {"product_id": "BIP-20DEC30-CDE", "product_type": "FUTURE",
+         "future_product_details": {"contract_root_unit": "BTC", "contract_expiry_type": "PERPETUAL"}},
+        {"product_id": "ETP-20DEC30-CDE", "product_type": "FUTURE",
+         "future_product_details": {"contract_root_unit": "ETH", "contract_expiry_type": "PERPETUAL"}},
+        {"product_id": "BIT-27MAR26-CDE", "product_type": "FUTURE",
+         "future_product_details": {"contract_root_unit": "BTC", "contract_expiry_type": "EXPIRING"}},
+    ]}
+    calls = []
+
+    def get(url, params=None, timeout=None, **kw):
+        calls.append((url, params))
+        if url.endswith("/market/products"):
+            return _Resp(products)
+        pid = url.split("/products/")[1].split("/")[0]
+        sym = "BTCUSDT" if pid.startswith("BIP") else "ETHUSDT"
+        start = pd.Timestamp(int(params["start"]), unit="s", tz="UTC")
+        end = pd.Timestamp(int(params["end"]), unit="s", tz="UTC")
+        d = daily[sym].loc[(daily[sym].index >= start) & (daily[sym].index < end), "close"]
+        return _Resp({"candles": [
+            {"start": str(int(t.timestamp())), "close": str(c * 1.001)} for t, c in d.items()
+        ]})
+
+    monkeypatch.setattr(requests, "get", get)
+    monkeypatch.setattr(pipeline, "BASIS_SINCE", pd.Timestamp("2025-01-01", tz="UTC"))
+    assert run(root, "basis") == 0
+    data = json.loads((root / "state" / "basis.json").read_text())
+    assert data["status"] == "ok"
+    assert data["symbols"]["BTC"]["product_id"] == "BIP-20DEC30-CDE"
+    assert data["symbols"]["BTC"]["mean_abs_bps"] == pytest.approx(10.0, rel=1e-6)
+    assert data["symbols"]["ETH"]["p95_abs_bps"] == pytest.approx(10.0, rel=1e-6)
+    assert all(not u.split("/products/")[-1].startswith("BIT") for u, _ in calls)
+    assert all(p is None or p.get("granularity") in (None, "ONE_DAY") for _, p in calls)
+
+
+def test_evaluate_truncates_data_before_signals(root):
+    seen = {}
+
+    class Spy:
+        name, symbols, freq, sized, params = "spy", ("BTCUSDT",), "1D", False, {}
+
+        def signals(self, bars, funding):
+            seen["bars_end"] = bars["BTCUSDT"].index[-1]
+            seen["fund_end"] = funding["BTCUSDT"].index[-1]
+            return pd.DataFrame({"BTCUSDT": 1.0}, index=bars["BTCUSDT"].index)
+
+    guard = HoldoutGuard(root / "state", git_info=fake_git)
+    pipeline.evaluate(Spy(), DEV, CostModel(6, 3), guard, root / "data_cache")
+    assert seen["bars_end"] < DEV.end_exclusive
+    assert seen["fund_end"] < DEV.end_exclusive
+
+
+def test_evaluate_sized_uses_vol_target(root):
+    guard = HoldoutGuard(root / "state", git_info=fake_git)
+    strat = REGISTRY["ma_btc"](fast=5, slow=20)
+    res = pipeline.evaluate(strat, VALIDATION, CostModel(6, 3), guard, root / "data_cache")
+    w = res.weights["BTCUSDT"]
+    assert w.abs().max() <= config.GROSS_CAP + 1e-9
+    assert set(np.round(w.unique(), 6)) - {0.0, 1.0}, "sized weights should not be raw 0/1 signals"
+
+
+def test_parse_params():
+    assert pipeline.parse_params(["window=30", "lamb=1e5", "lags=(1,2)", "symbols=BTCUSDT", "fast=True"]) == {
+        "window": 30, "lamb": 1e5, "lags": (1, 2), "symbols": "BTCUSDT", "fast": True,
+    }
+    with pytest.raises(ValueError):
+        pipeline.parse_params(["novalue"])
+
+
+def test_variant_ids_count_per_strategy(root, capsys):
+    assert run(root, "develop", "--strategy", "ma_btc", "--param", "fast=5", "--param", "slow=20") == 0
+    assert run(root, "develop", "--strategy", "s1_hp_trend", "--param", "window=30") == 0
+    assert run(root, "develop", "--strategy", "ma_btc", "--param", "fast=10", "--param", "slow=40") == 0
+    out = capsys.readouterr().out
+    assert out.count("variant id: 1") == 1
+    rows = [json.loads(l) for l in (root / "state" / "variants.jsonl").read_text().splitlines()]
+    assert [r["period"] for r in rows] == ["development"] * 3
+    assert set(rows[0]["metrics"]) == {"sharpe", "total_return", "max_drawdown"}
+    assert run(root, "select", "--strategy", "ma_btc", "--variant-id", "1") == 0
+    assert selected(root)["ma_btc"] == {"params": {"fast": 10, "slow": 40}, "variant_id": 1, "status": "selected"}
+    assert run(root, "select", "--strategy", "ma_btc", "--variant-id", "7") == 1
+
+
+def test_unknown_strategy_is_clean_error(root, capsys):
+    assert run(root, "develop", "--strategy", "nope") == 1
+    assert "unknown strategy" in capsys.readouterr().err
+
+
+def test_combine_with_no_survivors_records_skip(root, monkeypatch):
+    state = root / "state"
+    state.mkdir()
+    (state / "selected.json").write_text(json.dumps(
+        {"s1_hp_trend": {"params": {}, "variant_id": 0, "status": "killed_at_validation"}}))
+    assert run(root, "combine") == 0
+    comb = selected(root)["_combination"]
+    assert comb["status"] == "skipped"
+
+
+def test_freeze_requires_validation_first(root, monkeypatch, capsys):
+    monkeypatch.setattr(config, "PLACEHOLDER_FEES", False)
+    assert run(root, "develop", "--strategy", "s1_hp_trend", "--param", "window=30") == 0
+    assert run(root, "select", "--strategy", "s1_hp_trend", "--variant-id", "0") == 0
+    assert run(root, "freeze") == 1
+    assert "validate" in capsys.readouterr().err
+
+
+def test_dirty_worktree_freeze_refused(root, monkeypatch, capsys):
+    monkeypatch.setattr(config, "PLACEHOLDER_FEES", False)
+    state = root / "state"
+    state.mkdir()
+    (state / "selected.json").write_text(json.dumps({
+        "s1_hp_trend": {"params": {}, "variant_id": 0, "status": "killed_at_validation"},
+        "_combination": {"status": "skipped", "reason": "no survivors"}}))
+    rc = main(["--root", str(root), "freeze"], git_info=lambda: ("abc", True))
+    assert rc == 1
+    assert "uncommitted" in capsys.readouterr().err
+
+
+def test_holdout_uses_frozen_manifest_not_live_selection(root, monkeypatch):
+    """Editing selected.json after the freeze must not change what the holdout runs."""
+    monkeypatch.setattr(config, "PLACEHOLDER_FEES", False)
+    state = root / "state"
+    state.mkdir()
+    manifest = {
+        "s1_hp_trend": {"params": {"window": 30}, "variant_id": 0, "status": "killed_at_validation"},
+        "_combination": {"status": "skipped", "reason": "no survivors"}}
+    (state / "selected.json").write_text(json.dumps(manifest))
+    assert run(root, "freeze") == 0
+    tampered = dict(manifest)
+    tampered["s1_hp_trend"] = {**manifest["s1_hp_trend"], "status": "validated"}
+    (state / "selected.json").write_text(json.dumps(tampered))
+    assert run(root, "holdout") == 0
+    verdicts = json.loads((state / "holdout_verdicts.json").read_text())
+    assert "s1_hp_trend" not in verdicts
+    assert set(verdicts) == {"buyhold_btc", "ma_btc"}
+
+
+def test_download_command_requests_complete_months(root, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(pipeline, "download_all",
+                        lambda syms, start, end, cache: seen.update(syms=syms, start=start, end=end, cache=cache))
+    assert run(root, "download") == 0
+    assert seen["syms"] == config.SYMBOLS
+    assert seen["start"] == pd.Timestamp("2021-01-01", tz="UTC")
+    now = pd.Timestamp.now(tz="UTC")
+    assert seen["end"] < now.normalize().replace(day=1)
+    assert seen["cache"] == root / "data_cache"
+
+
+def test_runtime_dirs_gitignored():
+    ignore = (Path(__file__).resolve().parents[1] / ".gitignore").read_text().split()
+    for d in ("data_cache/", "state/", "reports/"):
+        assert d in ignore
+
+
+def test_root_option_after_command(root, capsys):
+    assert main(["develop", "--root", str(root), "--strategy", "s1_hp_trend", "--param", "window=30"]) == 0
+    assert (root / "state" / "variants.jsonl").exists()

@@ -137,6 +137,11 @@ class HoldoutGuard:
             raise FreezeTampered("freeze.json changed since it was written")
         return stored
 
+    def frozen_manifest(self) -> dict:
+        """The manifest recorded at freeze time, after verifying it was not altered."""
+        self._verify_freeze()
+        return json.loads(self._freeze.read_text())["manifest"]
+
     def open(self, rerun_reason: str | None = None) -> Period:
         freeze_sha = self._verify_freeze()
         first = json.dumps(
