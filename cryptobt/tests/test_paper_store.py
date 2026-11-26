@@ -42,32 +42,63 @@ def test_snapshot_roundtrip(tmp_path):
     assert s.read_snapshot() == {"a": 1}
 
 
-def test_commands_fifo_and_moved(tmp_path):
+def test_commands_fifo_and_not_moved_until_ack(tmp_path):
     s = PaperStore(tmp_path)
     ids = [s.enqueue_command(c) for c in ("pause", "resume", "flatten", "stop")]
-    files = sorted((tmp_path / "commands" / "inbox").iterdir())
+    inbox = tmp_path / "commands" / "inbox"
+    files = sorted(inbox.iterdir())
     assert len(files) == 4 and all(not f.name.endswith(".tmp") for f in files)
-    name = files[0].name
-    stem, rest = name.split("-", 1)
+    stem, rest = files[0].name.split("-", 1)
     assert len(stem) == 20 and stem.isdigit() and rest.endswith(".json")
-    got = s.take_commands()
+    got = s.pending_commands()
     assert [c["id"] for c in got] == ids
     assert [c["cmd"] for c in got] == ["pause", "resume", "flatten", "stop"]
     assert all("ts" in c for c in got)
-    assert list((tmp_path / "commands" / "inbox").iterdir()) == []
-    assert len(list((tmp_path / "commands" / "done").iterdir())) == 4
-    assert s.take_commands() == []
+    assert len(list(inbox.iterdir())) == 4  # a crash before ack loses nothing
+    assert [c["id"] for c in s.pending_commands()] == ids
+    s.ack_command(ids[0])
+    assert [c["id"] for c in s.pending_commands()] == ids[1:]
+    assert len(list((tmp_path / "commands" / "done").iterdir())) == 1
 
 
-def test_bad_command_file_kept_with_bad_suffix(tmp_path):
+def test_ack_is_idempotent(tmp_path):
+    s = PaperStore(tmp_path)
+    cid = s.enqueue_command("pause")
+    s.ack_command(cid)
+    s.ack_command(cid)
+    s.ack_command("nonexistent")
+    assert s.pending_commands() == []
+    assert len(list((tmp_path / "commands" / "done").iterdir())) == 1
+
+
+def test_unknown_cmd_in_inbox_goes_bad(tmp_path):
     s = PaperStore(tmp_path)
     s.enqueue_command("pause")
-    bad = tmp_path / "commands" / "inbox" / "99999999999999999999-x.json"
-    bad.write_text("{not json")
-    got = s.take_commands()
+    inbox = tmp_path / "commands" / "inbox"
+    bad1 = inbox / "99999999999999999998-x.json"
+    bad1.write_text("{not json")
+    bad2 = inbox / "99999999999999999999-y.json"
+    bad2.write_text('{"id": "y", "cmd": "live", "ts": "t"}')
+    got = s.pending_commands()
     assert [c["cmd"] for c in got] == ["pause"]
-    assert (tmp_path / "commands" / "done" / (bad.name + ".bad")).read_text() == "{not json"
-    assert not bad.exists()
+    done = tmp_path / "commands" / "done"
+    assert (done / (bad1.name + ".bad")).read_text() == "{not json"
+    assert (done / (bad2.name + ".bad")).exists()
+    assert not bad1.exists() and not bad2.exists()
+
+
+def test_oserror_in_pending_propagates(tmp_path, monkeypatch):
+    s = PaperStore(tmp_path)
+    s.enqueue_command("pause")
+
+    def boom(self, *a, **k):
+        raise PermissionError("transient")
+
+    monkeypatch.setattr(Path, "read_text", boom)
+    with pytest.raises(PermissionError):
+        s.pending_commands()
+    monkeypatch.undo()
+    assert len(s.pending_commands()) == 1  # file untouched
 
 
 def test_unknown_command_rejected(tmp_path):
@@ -134,3 +165,37 @@ def test_paper_dir_gitignored():
         pass
     lines = [ln.strip() for ln in (REPO / ".gitignore").read_text().splitlines()]
     assert "cryptobt/paper/" in lines
+
+
+def test_key_mode_0600_even_with_open_umask(tmp_path):
+    old = os.umask(0)
+    try:
+        PaperStore(tmp_path).key()
+    finally:
+        os.umask(old)
+    assert stat.S_IMODE((tmp_path / "dashboard.key").stat().st_mode) == 0o600
+    assert not list(tmp_path.glob("dashboard.key.*"))
+
+
+def test_event_after_torn_line(tmp_path):
+    s = PaperStore(tmp_path)
+    s.append_event("start")
+    with (tmp_path / "logs" / "events.jsonl").open("a") as f:
+        f.write('{"kind": "che')  # crash mid-write, no newline
+    s.append_event("stop")
+    assert [e["kind"] for e in s.events()] == ["start", "stop"]
+
+
+def test_bars_header_only_and_float_roundtrip(tmp_path):
+    s = PaperStore(tmp_path)
+    (tmp_path / "bars" / "ETH.csv").write_text("ts,open,high,low,close,volume,stale\n")
+    e = s.bars("ETH")
+    assert e.empty and e["stale"].dtype == bool and str(e.index.tz) == "UTC"
+    x = 0.1 + 0.2
+    s.append_bars("ETH", _row("2024-01-01", x))
+    assert s.bars("ETH")["close"].iloc[0] == x
+
+
+def test_default_root():
+    import inspect
+    assert inspect.signature(PaperStore).parameters["root"].default == Path("cryptobt/paper")

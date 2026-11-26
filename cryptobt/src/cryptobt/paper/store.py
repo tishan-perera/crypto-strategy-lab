@@ -66,7 +66,7 @@ def _now_iso() -> str:
 
 
 class PaperStore:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path = Path("cryptobt/paper")):
         self.root = Path(root)
         self._state = self.root / "state.json"
         self._snapshot = self.root / "snapshot.json"
@@ -103,8 +103,12 @@ class PaperStore:
             raise ValueError(f"unknown event kind {kind!r}; allowed: {sorted(EVENT_KINDS)}")
         line = _dumps({**fields, "ts": _now_iso(), "kind": kind}) + "\n"
         self._events.parent.mkdir(parents=True, exist_ok=True)
-        with self._events.open("a", encoding="utf-8") as f:
-            f.write(line)  # one write call: a single JSON line
+        with self._events.open("ab+") as f:
+            if f.seek(0, os.SEEK_END):
+                f.seek(-1, os.SEEK_END)
+                if f.read(1) != b"\n":  # torn line from a crash: don't let it swallow this event
+                    line = "\n" + line
+            f.write(line.encode("utf-8"))  # one write call (append mode: lands at the end)
             f.flush()
             os.fsync(f.fileno())
 
@@ -139,6 +143,8 @@ class PaperStore:
         if not path.exists() or path.stat().st_size == 0:
             return self._empty_bars()
         df = pd.read_csv(path, index_col=0)
+        if df.empty:
+            return self._empty_bars()
         df.index = pd.DatetimeIndex(pd.to_datetime(df.index, utc=True))
         df.index.name = None
         df["stale"] = df["stale"].astype(str).str.lower().eq("true")
@@ -164,34 +170,58 @@ class PaperStore:
         _atomic_write(self._inbox / name, _dumps({"id": cid, "cmd": cmd, "ts": _now_iso()}))
         return cid
 
-    def take_commands(self) -> list[dict]:
+    def _bad(self, f: Path) -> None:
+        try:
+            os.replace(f, self._done / (f.name + ".bad"))
+        except FileNotFoundError:
+            pass
+
+    def pending_commands(self) -> list[dict]:
+        """Inbox commands in filename order. Nothing is moved: the runner applies a command,
+        saves its id in state, and only then calls ack_command. Malformed files go to done/
+        with a .bad suffix. OSError propagates so the next poll retries."""
         self._done.mkdir(parents=True, exist_ok=True)
         out = []
         for f in sorted(p for p in self._inbox.iterdir() if p.suffix == ".json"):
             try:
-                cmd = json.loads(f.read_text(encoding="utf-8"))
-                if not isinstance(cmd, dict) or "cmd" not in cmd:
+                text = f.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                continue  # acked or moved while we were listing
+            try:
+                cmd = json.loads(text)
+                if not isinstance(cmd, dict) or cmd.get("cmd") not in COMMANDS or "id" not in cmd:
                     raise ValueError("not a command")
-            except (ValueError, OSError):
-                os.replace(f, self._done / (f.name + ".bad"))
+            except ValueError:  # includes JSONDecodeError
+                self._bad(f)
                 continue
-            os.replace(f, self._done / f.name)
             out.append(cmd)
         return out
+
+    def ack_command(self, id: str) -> None:
+        """Move that command's file to done/. Already gone: nothing happens."""
+        if not id.isalnum():
+            return
+        for f in self._inbox.glob(f"*-{id}.json"):
+            try:
+                os.replace(f, self._done / f.name)
+            except FileNotFoundError:
+                pass
 
     # -- dashboard key ------------------------------------------------------
     def key(self) -> str:
         if not self._key.exists():
-            tmp = self._key.with_name(f"{self._key.name}.{os.getpid()}.tmp")
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(secrets.token_urlsafe(32))
-                f.flush()
-                os.fsync(f.fileno())
+            tmp = self._key.with_name(f"{self._key.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
             try:
-                os.link(tmp, self._key)  # never overwrites a key another process just made
-            except FileExistsError:
-                pass
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                os.fchmod(fd, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(secrets.token_urlsafe(32))
+                    f.flush()
+                    os.fsync(f.fileno())
+                try:
+                    os.link(tmp, self._key)  # never overwrites a key another process just made
+                except FileExistsError:
+                    pass
             finally:
                 tmp.unlink(missing_ok=True)
         os.chmod(self._key, 0o600)
