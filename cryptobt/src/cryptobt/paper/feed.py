@@ -1,0 +1,325 @@
+"""Live Coinbase bars behind the interface ``BotLoop`` uses on ``ReplayFeed``.
+
+No I/O happens here: every market-data call goes through the injected ``client``
+(``CoinbasePublic`` in production, a fake in tests), and time comes from the injected
+``clock`` and ``sleep``.
+
+Per bar t the runner calls ``wait_open(t)`` (the open becomes known), the loop's open half,
+``close_bar(t)`` (the final candle), then the loop's close half. ``bar(t)`` therefore holds
+only ``open`` and ``stale`` between the two halves, so the open half cannot see the close.
+"""
+from __future__ import annotations
+
+import math
+import time
+from collections.abc import Callable
+
+import pandas as pd
+
+from cryptobt.bot.feed import FutureDataRequested
+from cryptobt.config import OPEN_RETRY_SECONDS
+from cryptobt.data.load import _resample
+from cryptobt.paper.coinbase import MarketDataError
+
+BAR = pd.Timedelta(minutes=15)
+DAY = pd.Timedelta(days=1)
+PRIME_DAYS = 400  # daily candles loaded at prime; covers bot.targets.TRAILING_DAYS
+REFRESH_DAYS = 3  # daily candles re-fetched at the first bar of each UTC day
+KEEP = 3 * DAY  # 15-minute rows kept in memory; the store holds the history
+POLL_SECONDS = 5
+CLOSE_RETRIES = 3
+NO_BARS_AGE = 10**9  # latest_closed_age_bars before any candle has been received
+
+_COLS = ["open", "high", "low", "close", "volume"]
+_ROW = _COLS + ["stale"]
+
+
+def _utc(x) -> pd.Timestamp:
+    if isinstance(x, pd.Timestamp):
+        if x.tzinfo is None:
+            raise ValueError(f"timestamp must be timezone-aware: {x}")
+        return x.tz_convert("UTC")
+    return pd.Timestamp(float(x), unit="s", tz="UTC")
+
+
+def _finite(x) -> bool:
+    try:
+        return math.isfinite(float(x))
+    except (TypeError, ValueError):
+        return False
+
+
+def _empty_daily() -> pd.DataFrame:
+    df = pd.DataFrame({c: pd.Series(dtype="float64") for c in _COLS})
+    df["stale"] = pd.Series(dtype=bool)
+    df.index = pd.DatetimeIndex([], tz="UTC")
+    return df
+
+
+def _as_daily(df: pd.DataFrame) -> pd.DataFrame:
+    out = df[_COLS].astype("float64").copy()
+    out["stale"] = False
+    return out
+
+
+class LiveFeed:
+    def __init__(self, client, products: dict[str, str], store=None,
+                 clock: Callable[[], float] = time.time,
+                 sleep: Callable[[float], None] = time.sleep):
+        self.client = client
+        self.products = dict(products)
+        self.symbols = tuple(self.products)
+        self.store = store
+        self._clock = clock
+        self._sleep = sleep
+        self._daily: dict[str, pd.DataFrame] = {s: _empty_daily() for s in self.symbols}
+        self._daily_day: pd.Timestamp | None = None
+        # bar start -> {"open", "stale"} once opened, the full row once closed
+        self._rows: dict[str, dict[pd.Timestamp, dict]] = {s: {} for s in self.symbols}
+        self._opened: set[pd.Timestamp] = set()
+        self._closed: set[pd.Timestamp] = set()
+        self._funding: dict[pd.Timestamp, dict[str, tuple[float, pd.Timestamp] | None]] = {}
+        self.funding_available: dict[str, bool] = {}
+        self._received: dict[str, pd.Timestamp] = {}  # latest bar with a real final candle
+        self._now: pd.Timestamp | None = None
+
+    # --- time ---
+
+    def _current(self) -> pd.Timestamp:
+        return self._now if self._now is not None else _utc(self._clock())
+
+    def _check(self, t: pd.Timestamp, what: str) -> None:
+        now = self._current()
+        if t > now:
+            raise FutureDataRequested(f"{what} requested for {t} but now is {now}")
+
+    def set_time(self, t) -> None:
+        t = _utc(t)
+        self._now = t
+        if t.normalize() != self._daily_day:
+            self._refresh_daily(t, strict=False)
+            self._daily_day = t.normalize()
+
+    # --- daily candles ---
+
+    def _refresh_daily(self, now: pd.Timestamp, strict: bool) -> None:
+        """Fetch daily candles and upsert the complete ones (day D once D + 1 day <= now).
+
+        Coinbase's own daily candle wins over a resample of 15-minute bars. When the fetch
+        fails (and ``strict`` is False) a missing day is rebuilt from the 15-minute rows in
+        memory, but only if all 96 of them are closed.
+        """
+        today = now.normalize()
+        for s, pid in self.products.items():
+            cur = self._daily[s]
+            if cur.empty:
+                start = today - (PRIME_DAYS + 1) * DAY
+            else:
+                start = min(today - REFRESH_DAYS * DAY, cur.index[-1] + DAY)
+            try:
+                got = self.client.candles(pid, "ONE_DAY", start, now)
+                got = _as_daily(got[got.index + DAY <= now])
+            except MarketDataError:
+                if strict:
+                    raise
+                got = self._daily_from_rows(s, start, today)
+            if got.empty:
+                continue
+            keep = cur[~cur.index.isin(got.index)]
+            self._daily[s] = got if keep.empty else pd.concat([keep, got]).sort_index()
+
+    def _daily_from_rows(self, s: str, start: pd.Timestamp, today: pd.Timestamp) -> pd.DataFrame:
+        rows = self._rows[s]
+        have = set(self._daily[s].index)
+        parts = []
+        d = start
+        while d < today:
+            grid = pd.date_range(d, d + DAY, freq=BAR, inclusive="left")
+            if d not in have and all(t in self._closed and t in rows for t in grid):
+                parts.append(pd.DataFrame([rows[t] for t in grid], index=grid)[_ROW])
+            d += DAY
+        if not parts:
+            return _empty_daily()
+        return _resample(pd.concat(parts), "1D")
+
+    def daily_history(self) -> dict[str, pd.DataFrame]:
+        now = self._current()
+        return {s: df[df.index + DAY <= now] for s, df in self._daily.items()}
+
+    def daily_funding(self) -> dict[str, pd.Series]:
+        # HP trend ignores funding; per-bar funding is in funding_due.
+        return {s: pd.Series(dtype="float64", index=pd.DatetimeIndex([], tz="UTC"))
+                for s in self.symbols}
+
+    # --- 15-minute bars ---
+
+    def prime(self, now) -> None:
+        """Load at least PRIME_DAYS complete daily candles and the last day of closed
+        15-minute bars (today's, plus enough of yesterday's that a start just after midnight
+        still has a recent closed bar). Market-data errors propagate."""
+        now = _utc(now)
+        self._refresh_daily(now, strict=True)
+        self._daily_day = now.normalize()
+        end = now.floor(BAR)
+        start = end - DAY
+        grid = pd.date_range(start, end, freq=BAR, inclusive="left")
+        for s, pid in self.products.items():
+            got = self.client.candles(pid, "FIFTEEN_MINUTE", start, now)
+            for t in grid:
+                if t + BAR > now:
+                    continue
+                candle = got.loc[t] if t in got.index else None
+                self._store_final(s, t, candle, math.nan, persist=False)
+        self._closed.update(t for t in grid if t + BAR <= now)
+        self._prune(end)
+
+    def wait_open(self, t) -> None:
+        """Poll until bar t's candle (and so its open) exists, for at most
+        OPEN_RETRY_SECONDS. A symbol whose open never arrives gets open=NaN, stale=True."""
+        t = _utc(t)
+        if t not in self._closed:
+            opens: dict[str, float] = {}
+            pending = list(self.symbols)
+            deadline = self._clock() + OPEN_RETRY_SECONDS
+            while True:
+                for s in list(pending):
+                    try:
+                        got = self.client.candles(self.products[s], "FIFTEEN_MINUTE", t, t + BAR)
+                    except MarketDataError:
+                        continue
+                    if t in got.index and _finite(got.at[t, "open"]):
+                        opens[s] = float(got.at[t, "open"])
+                        pending.remove(s)
+                if not pending or self._clock() >= deadline:
+                    break
+                self._sleep(POLL_SECONDS)
+            for s in self.symbols:
+                o = opens.get(s, math.nan)
+                self._rows[s][t] = {"open": o, "stale": not _finite(o)}
+            self._opened.add(t)
+        self._fetch_funding(t)
+
+    def close_bar(self, t) -> None:
+        """Fetch bar t's final candle (retrying a MarketDataError CLOSE_RETRIES times),
+        store the full row and append it to the store."""
+        t = _utc(t)
+        for s, pid in self.products.items():
+            got = None
+            for attempt in range(1 + CLOSE_RETRIES):
+                if attempt:
+                    self._sleep(POLL_SECONDS)
+                try:
+                    got = self.client.candles(pid, "FIFTEEN_MINUTE", t, t + BAR)
+                    break
+                except MarketDataError:
+                    got = None
+            candle = got.loc[t] if got is not None and t in got.index else None
+            known = self._rows[s].get(t, {}).get("open", math.nan)
+            self._store_final(s, t, candle, known, persist=True)
+        self._opened.add(t)
+        self._closed.add(t)
+        self._prune(t + BAR)
+
+    def _store_final(self, s: str, t: pd.Timestamp, candle: pd.Series | None,
+                     known_open: float, persist: bool) -> None:
+        """Missing or zero-volume candle -> stale, close forward-filled from the previous
+        close, open kept if known."""
+        if candle is not None:
+            self._received[s] = max(t, self._received.get(s, t))
+        live = candle is not None and _finite(candle["volume"]) and float(candle["volume"]) > 0
+        if live:
+            row = {c: float(candle[c]) for c in _COLS}
+            if _finite(known_open):
+                row["open"] = float(known_open)
+            row["stale"] = False
+        else:
+            prev = self._prev_close(s, t)
+            close = prev if _finite(prev) else (
+                float(candle["close"]) if candle is not None else math.nan)
+            if _finite(known_open):
+                open_ = float(known_open)
+            elif candle is not None and _finite(candle["open"]):
+                open_ = float(candle["open"])
+            else:
+                open_ = close
+            pair = [x for x in (open_, close) if _finite(x)]
+            row = {"open": open_,
+                   "high": max(pair) if pair else math.nan,
+                   "low": min(pair) if pair else math.nan,
+                   "close": close,
+                   "volume": float(candle["volume"]) if candle is not None
+                   and _finite(candle["volume"]) else 0.0,
+                   "stale": True}
+        self._rows[s][t] = row
+        if persist and self.store is not None:
+            self.store.append_bars(s, pd.DataFrame([row], index=pd.DatetimeIndex([t]))[_ROW])
+
+    def _prev_close(self, s: str, t: pd.Timestamp) -> float:
+        rows = self._rows[s]
+        for k in sorted((k for k in rows if k < t), reverse=True):
+            c = rows[k].get("close")
+            if _finite(c):
+                return float(c)
+        daily = self._daily[s]
+        daily = daily[daily.index + DAY <= t]
+        return float(daily["close"].iloc[-1]) if len(daily) else math.nan
+
+    def _prune(self, end: pd.Timestamp) -> None:
+        cutoff = end - KEEP
+        for rows in self._rows.values():
+            for k in [k for k in rows if k < cutoff]:
+                del rows[k]
+        self._opened = {k for k in self._opened if k >= cutoff}
+        self._closed = {k for k in self._closed if k >= cutoff}
+        for k in [k for k in self._funding if k < cutoff]:
+            del self._funding[k]
+
+    def bar(self, t) -> dict[str, pd.Series]:
+        """The full row once bar t is closed; only ``open`` and ``stale`` once it is opened;
+        KeyError before that."""
+        t = _utc(t)
+        self._check(t, "bar")
+        if t in self._closed:
+            return {s: pd.Series({c: self._rows[s][t][c] for c in _ROW}, name=t)
+                    for s in self.symbols}
+        if t in self._opened:
+            return {s: pd.Series({c: self._rows[s][t][c] for c in ("open", "stale")}, name=t)
+                    for s in self.symbols}
+        raise KeyError(t)
+
+    def latest_closed_age_bars(self, now) -> int:
+        """Whole 15-minute bars between the end of the latest bar with a received final
+        candle and ``now``, for the symbol whose data is oldest."""
+        now = _utc(now)
+        if any(s not in self._received for s in self.symbols):
+            return NO_BARS_AGE
+        end = min(self._received[s] for s in self.symbols) + BAR
+        return max(0, int((now - end) // BAR))
+
+    # --- funding ---
+
+    def _fetch_funding(self, t: pd.Timestamp) -> None:
+        if t in self._funding:
+            return
+        got: dict[str, tuple[float, pd.Timestamp] | None] = {}
+        for s, pid in self.products.items():
+            try:
+                res = self.client.funding(pid)
+            except MarketDataError:
+                got[s] = None  # transient: no funding this bar, availability unchanged
+                continue
+            got[s] = res
+            self.funding_available[s] = res is not None
+        self._funding[t] = got
+
+    def funding_due(self, t) -> dict[str, float]:
+        """The funding rate if Coinbase's next funding time falls in [t, t + 15m), else 0.
+        ``client.funding`` is called at most once per bar."""
+        t = _utc(t)
+        self._check(t, "funding")
+        self._fetch_funding(t)
+        out = {}
+        for s in self.symbols:
+            res = self._funding[t].get(s)
+            out[s] = float(res[0]) if res is not None and t <= res[1] < t + BAR else 0.0
+        return out
