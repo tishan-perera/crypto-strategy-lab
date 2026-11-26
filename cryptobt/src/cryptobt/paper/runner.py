@@ -168,6 +168,7 @@ class PaperRunner:
             self.state["stopped"] = False
         self.state.setdefault("funding_rates", {})  # bar -> {symbol: rate} charged there
         self.state.setdefault("comparison", None)  # latest compare_paper result
+        self.state.setdefault("explained_days", [])  # days with downtime or manual action
         self.feed.prime(now)
         self._event("start", first=first, paper_start=self.state["paper_start"],
                     symbols=symbols)
@@ -253,6 +254,7 @@ class PaperRunner:
             elif cmd == "stop":
                 self.state["stopped"] = True  # durable: a restart stays stopped
             self._event("command", id=cid, cmd=cmd, at=_iso(self._now()), **fields)
+            self._explain(self._now())
             if cmd == "stop":
                 self._event("stop", last_opened=self.state["last_opened"])
             applied.append(cid)
@@ -280,6 +282,10 @@ class PaperRunner:
         if b - last > BAR:
             missed = int((b - last) // BAR) - 1
             gap = {"from": _iso(last + BAR), "to": _iso(b), "missed": missed}
+            d = (last + BAR).normalize()
+            while d < b:  # every day the missed bars [from, to) touch
+                self._explain(d)
+                d += DAY
             self._event("downtime", **gap)
             self.state["downtime"].append(gap)
             del self.state["downtime"][:-KEEP_DOWNTIME]
@@ -290,6 +296,15 @@ class PaperRunner:
         self._open(b, now)
         if gap is not None:
             self._backfill(last + BAR, b)
+
+    def _explain(self, t: pd.Timestamp) -> None:
+        """Mark t's UTC day as explained: the paper record may legitimately differ from the
+        replay (downtime, a manual pause or flatten, a command, a stale-data pause)."""
+        d = t.strftime("%Y-%m-%d")
+        days = self.state["explained_days"]
+        if d not in days:
+            days.append(d)
+            days.sort()
 
     def _backfill(self, start: pd.Timestamp, end: pd.Timestamp) -> None:
         """Store the bars missed in a downtime gap, for the comparison's replay only."""
@@ -336,6 +351,8 @@ class PaperRunner:
         self.feed.wait_open(b)
         age = self.feed.latest_closed_age_bars(max(now, b))
         stale = age > STALE_BARS
+        if stale or loop.paused or loop.flatten_requested:
+            self._explain(b)  # this open does not trade as the replay does
         if stale:
             if self.state["stale_since"] is None:
                 self.state["stale_since"] = _iso(b)
@@ -460,10 +477,10 @@ class PaperRunner:
                                 "requested flatten still executes."})
         cmp = self.state.get("comparison")
         if cmp and cmp.get("alert"):
-            gap = abs(_num(cmp.get("gap_usd")) or 0.0)
+            drift = abs(_num(cmp.get("drift_usd")) or 0.0)
             out.append({"kind": "replay_gap",
-                        "text": f"Paper and replay disagree by ${gap:,.2f} with no downtime or "
-                                "manual action to explain it. This may be a bug."})
+                        "text": f"Paper and replay have drifted apart by ${drift:,.2f} since "
+                                "the last downtime or manual action. This may be a bug."})
         days = self.loop.loss_limit_days
         if days and days[-1] == now.normalize():
             out.append({"kind": "loss_limit",

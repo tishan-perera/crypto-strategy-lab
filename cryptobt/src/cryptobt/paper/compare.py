@@ -3,8 +3,11 @@
 The replay runs ``bot.loop.replay`` on the stored bars from the paper start, from the same flat
 capital, with the paper bot's recorded daily targets and the funding it was charged, but with
 no downtime, pauses or manual actions. So the gap between the two is the cost of downtime and
-of manual actions. A gap above ``REPLAY_GAP_ALERT`` of capital that no logged downtime or
-command explains points to a bug, and raises the alert.
+of manual actions. Days with downtime, a manual pause or flatten, a command or a stale-data
+pause are "explained" (the runner keeps ``state["explained_days"]``), and so is the day after
+each, since positions only resync at the next rebalance. The alert measures the drift since
+the gap at the latest explained day; a drift above ``REPLAY_GAP_ALERT`` of capital on an
+unexplained day points to a bug.
 
 No I/O except through the injected store.
 """
@@ -65,25 +68,6 @@ def _funding(state: dict, symbols: list[str]) -> dict[str, pd.Series]:
     return out
 
 
-def _event_days(events: list[dict]) -> set[pd.Timestamp]:
-    """UTC days that contain a ``downtime`` (every day its missed bars touch) or a
-    ``command`` (its runner time ``at`` or ``bar`` if logged, else the wall-clock ``ts``)."""
-    days: set[pd.Timestamp] = set()
-    for e in events:
-        try:
-            if e.get("kind") == "downtime":
-                lo, hi = _ts(e["from"]), _ts(e["to"])
-                d = lo.normalize()
-                while d < hi:
-                    days.add(d)
-                    d += DAY
-            elif e.get("kind") == "command":
-                days.add(_ts(e.get("at") or e.get("bar") or e["ts"]).normalize())
-        except (KeyError, TypeError, ValueError):
-            continue  # a malformed event never hides or raises the alert
-    return days
-
-
 def _returns(daily: pd.Series, capital: float) -> pd.Series:
     prev = daily.shift(1)
     if len(prev):
@@ -97,8 +81,10 @@ def compare_paper(store, state: dict, strategy, capital: float) -> dict | None:
 
     Returns ``paper_equity`` and ``replay_equity`` (lists of {"date", "equity"}), ``gap_usd``
     (paper minus replay on the latest common day), ``gap_pct`` (of ``capital``), ``corr`` (of
-    daily returns, None when undefined), ``days`` (common days), ``days_with_downtime_or_manual``,
-    ``alert`` and ``alert_since`` (the first day of the unexplained breach, else None).
+    daily returns over the common days, None when undefined), ``days`` (common days),
+    ``drift_usd`` (today's gap minus the gap at the latest explained day, or minus 0),
+    ``days_with_downtime_or_manual`` (explained days in the compared range), ``alert`` and
+    ``alert_since`` (the first day of the current unexplained breach, else None).
     """
     if state.get("last_closed") is None:
         return None
@@ -118,17 +104,26 @@ def compare_paper(store, state: dict, strategy, capital: float) -> dict | None:
     common = rep.index.intersection(pap.index).sort_values()
     diff = pap[common] - rep[common]
     gap = diff / capital
-    corr = tracking(_returns(rep, capital), _returns(pap, capital)).corr
+    # correlation of daily returns over the common days only
+    corr = tracking(_returns(rep[common], capital), _returns(pap[common], capital)).corr
 
-    event_days = _event_days(store.events())
-    since = None
-    for d in reversed(common):  # the run of breach days ending on the latest day
-        if abs(gap[d]) > REPLAY_GAP_ALERT:
-            since = d
-        else:
-            break
-    alert = since is not None and not any(d >= since for d in event_days)
+    explained = {_ts(d) for d in state.get("explained_days") or []}
+    in_range = {d for d in explained if len(common) and common[0] <= d <= common[-1]}
+    # positions only resync at the next rebalance: an explained day also explains the next
+    covered = explained | {d + DAY for d in explained}
     latest = common[-1] if len(common) else None
+    base_day = max((d for d in common if d in covered), default=None)
+    base = float(diff[base_day]) if base_day is not None else 0.0
+    limit = REPLAY_GAP_ALERT * capital
+    drift = None if latest is None else float(diff[latest]) - base
+    alert = latest is not None and latest not in covered and abs(drift) > limit
+    since = None
+    if alert:  # the run of breaching, unexplained days after base's day, ending today
+        for d in reversed(common):
+            if (base_day is not None and d <= base_day) or d in covered \
+                    or abs(float(diff[d]) - base) <= limit:
+                break
+            since = d
 
     def series(s: pd.Series) -> list[dict]:
         return [{"date": d.strftime("%Y-%m-%d"), "equity": _num(v)} for d, v in s.items()]
@@ -141,7 +136,8 @@ def compare_paper(store, state: dict, strategy, capital: float) -> dict | None:
         "gap_pct": None if latest is None else _num(gap[latest]),
         "corr": _num(corr),
         "days": int(len(common)),
-        "days_with_downtime_or_manual": len(event_days),
+        "drift_usd": _num(drift),
+        "days_with_downtime_or_manual": len(in_range),
         "alert": bool(alert),
-        "alert_since": since.strftime("%Y-%m-%d") if alert else None,
+        "alert_since": None if since is None else since.strftime("%Y-%m-%d"),
     }

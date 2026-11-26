@@ -53,71 +53,108 @@ def test_identical_when_no_downtime(tmp_path, bars):
 # --- the alert rule on a hand-built record ------------------------------------------------
 
 START = day(95)
-LAST = day(98) - BAR  # four full days, 95-98 exclusive of 98 -> days 95, 96, 97
-TARGETS = {day(d): {"BTCUSDT": 0.6, "ETHUSDT": -0.4} for d in range(95, 98)}
+BASE_W = {"BTCUSDT": 0.6, "ETHUSDT": -0.4}
+D = {k: day(k).strftime("%Y-%m-%d") for k in range(95, 101)}  # 95 -> "2021-04-06", ...
 
 
-def _record(tmp_path, bars, offsets: dict[str, float]):
-    """A store with the paper period's bars and a state whose daily equity is the replay's
-    plus ``offsets`` (date -> dollars)."""
+def _record(tmp_path, bars, offsets: dict[str, float], explained=(), last_day: int = 100,
+            paper_targets: dict | None = None):
+    """A store with the paper period's bars (days 95..last_day) and a state whose daily
+    equity is a replay's plus ``offsets`` (date -> dollars). The recorded targets are BASE_W
+    every day; ``paper_targets`` (day -> weights) makes the paper trade something else, as a
+    bug would."""
+    last = day(last_day + 1) - BAR
+    targets = {day(d): dict(BASE_W) for d in range(95, last_day + 1)}
     store = PaperStore(tmp_path / "paper")
+    window = {s: df[(df.index >= START) & (df.index <= last)] for s, df in bars.items()}
     for s in SYMS:
-        df = bars[s]
-        store.append_bars(s, df[(df.index >= START) & (df.index <= LAST)])
-    window = {s: df[(df.index >= START) & (df.index <= LAST)] for s, df in bars.items()}
-    res = replay(None, window, no_funding(SYMS), PAPER_CAPITAL, START, LAST + BAR,
-                 targets=TARGETS)
+        store.append_bars(s, window[s])
+    res = replay(None, window, no_funding(SYMS), PAPER_CAPITAL, START, last + BAR,
+                 targets={**targets, **(paper_targets or {})})
     daily = res.equity.groupby(res.equity.index.normalize()).last()
     series = {d.strftime("%Y-%m-%d"): float(v) + offsets.get(d.strftime("%Y-%m-%d"), 0.0)
               for d, v in daily.items()}
     state = {
         "paper_start": START.isoformat(),
-        "last_closed": LAST.isoformat(),
+        "last_closed": last.isoformat(),
         "symbols": SYMS,
         "start_capital": PAPER_CAPITAL,
         "equity_series": series,
-        "loop": {"recorded_targets": {d.isoformat(): w for d, w in TARGETS.items()}},
+        "explained_days": sorted(explained),
+        "loop": {"recorded_targets": {d.isoformat(): w for d, w in targets.items()}},
     }
     return store, state
 
 
-BIG = 1.5 * REPLAY_GAP_ALERT * PAPER_CAPITAL  # $150 on $5,000: above the 2% threshold
+LIMIT = REPLAY_GAP_ALERT * PAPER_CAPITAL  # $100 on $5,000
+BIG = 1.5 * LIMIT
+
+
+def _from(k: int, usd: float) -> dict[str, float]:
+    """A constant offset from day k to day 100."""
+    return {D[d]: usd for d in range(k, 101)}
 
 
 def test_downtime_explains_gap_no_alert(tmp_path, bars):
-    store, state = _record(tmp_path, bars, {"2021-04-07": BIG, "2021-04-08": BIG})
-    store.append_event("downtime", **{"from": hm(96, 13).isoformat(),
-                                      "to": hm(96, 15).isoformat(), "missed": 7})
+    # downtime on day 96 opens a $150 gap that persists: the drift since then is 0
+    store, state = _record(tmp_path, bars, _from(96, BIG), explained=[D[96]])
     out = compare_paper(store, state, None, PAPER_CAPITAL)
-    assert out["gap_usd"] == pytest.approx(BIG)
+    assert out["gap_usd"] == pytest.approx(BIG)  # the absolute gap, for the chart
     assert out["gap_pct"] == pytest.approx(BIG / PAPER_CAPITAL)
-    assert abs(out["gap_pct"]) > REPLAY_GAP_ALERT
+    assert out["drift_usd"] == pytest.approx(0.0, abs=1e-6)
     assert out["days_with_downtime_or_manual"] == 1
     assert out["alert"] is False and out["alert_since"] is None
+    # on the explained day itself (and the day after) there is never an alert
+    store, state = _record(tmp_path / "b", bars, {D[100]: BIG}, explained=[D[99]])
+    out = compare_paper(store, state, None, PAPER_CAPITAL)
+    assert out["alert"] is False
 
 
 def test_unexplained_gap_alerts(tmp_path, bars):
-    store, state = _record(tmp_path, bars, {"2021-04-07": BIG, "2021-04-08": BIG})
+    store, state = _record(tmp_path, bars, _from(97, BIG))
     out = compare_paper(store, state, None, PAPER_CAPITAL)
-    assert out["days"] == 3
+    assert out["days"] == 6
     assert out["gap_usd"] == pytest.approx(BIG)
+    assert out["drift_usd"] == pytest.approx(BIG)  # no explained day: base is 0
     assert out["alert"] is True
-    assert out["alert_since"] == "2021-04-07"
+    assert out["alert_since"] == D[97]
     assert out["days_with_downtime_or_manual"] == 0
-    # a downtime before the breach began does not explain it
-    store.append_event("downtime", **{"from": hm(95, 13).isoformat(),
-                                      "to": hm(95, 14).isoformat(), "missed": 3})
-    out = compare_paper(store, state, None, PAPER_CAPITAL)
-    assert out["alert"] is True and out["days_with_downtime_or_manual"] == 1
-    # a manual command on the breach's last day does
-    store.append_event("command", id="abc", cmd="flatten", at=hm(97, 9).isoformat())
-    out = compare_paper(store, state, None, PAPER_CAPITAL)
-    assert out["alert"] is False and out["days_with_downtime_or_manual"] == 2
-    # a gap under the threshold never alerts
-    small = 0.5 * REPLAY_GAP_ALERT * PAPER_CAPITAL
-    store2, state2 = _record(tmp_path / "small", bars, {"2021-04-08": small})
+    # a drift under the threshold never alerts
+    store2, state2 = _record(tmp_path / "small", bars, _from(97, 0.5 * LIMIT))
     out = compare_paper(store2, state2, None, PAPER_CAPITAL)
     assert out["alert"] is False and out["alert_since"] is None
+    # explained days outside the compared range are not counted
+    state["explained_days"] = ["2021-01-01", D[95]]
+    out = compare_paper(store, state, None, PAPER_CAPITAL)
+    assert out["days_with_downtime_or_manual"] == 1
+    assert out["alert"] is True and out["alert_since"] == D[97]
+
+
+def test_old_downtime_offset_no_false_alert(tmp_path, bars):
+    # downtime on day 97 opens a ~2.1% gap, which then wobbles 1.9% <-> 2.1% with no events
+    wobble = {D[97]: 105.0, D[98]: 95.0, D[99]: 105.0, D[100]: 95.0}
+    store, state = _record(tmp_path, bars, wobble, explained=[D[97]])
+    out = compare_paper(store, state, None, PAPER_CAPITAL)
+    assert out["drift_usd"] == pytest.approx(0.0, abs=1e-6)  # base: day 98's close (+1 day)
+    assert out["alert"] is False
+    state["equity_series"][D[100]] += 10.0  # gap 2.1% again on an unexplained day
+    out = compare_paper(store, state, None, PAPER_CAPITAL)
+    assert out["gap_pct"] > REPLAY_GAP_ALERT
+    assert out["drift_usd"] == pytest.approx(10.0)
+    assert out["alert"] is False and out["alert_since"] is None
+
+
+def test_bug_after_downtime_detected(tmp_path, bars):
+    # downtime on day 97 (~2.1% gap), then from day 99 the paper trades a target that was
+    # never recorded: the replay diverges
+    flip = {day(99): {"BTCUSDT": -1.0, "ETHUSDT": 1.0}}
+    store, state = _record(tmp_path, bars, _from(97, 105.0), explained=[D[97]], last_day=99,
+                           paper_targets=flip)
+    out = compare_paper(store, state, None, PAPER_CAPITAL)
+    assert abs(out["drift_usd"]) > LIMIT
+    assert out["drift_usd"] == pytest.approx(out["gap_usd"] - 105.0)
+    assert out["alert"] is True and out["alert_since"] == D[99]
+    assert out["days_with_downtime_or_manual"] == 1
 
 
 def test_missing_stored_bar_is_stale_in_replay(tmp_path, bars):
@@ -129,7 +166,7 @@ def test_missing_stored_bar_is_stale_in_replay(tmp_path, bars):
     path.unlink()
     store.append_bars("BTCUSDT", df)
     out = compare_paper(store, state, None, PAPER_CAPITAL)
-    assert out["days"] == 3
+    assert out["days"] == 6
     assert all(math.isfinite(r["equity"]) for r in out["replay_equity"])
 
 
@@ -147,8 +184,8 @@ def test_runner_snapshot_includes_comparison(tmp_path, bars, monkeypatch):
     assert "replay_gap" not in [n["kind"] for n in store.read_snapshot()["needs_you"]]
     assert store.load_state()["comparison"] == cmp
 
-    forced = {**cmp, "gap_usd": -123.456, "gap_pct": -0.0247, "alert": True,
-              "alert_since": "2021-04-06"}
+    forced = {**cmp, "gap_usd": -123.456, "gap_pct": -0.0247, "drift_usd": -111.111,
+              "alert": True, "alert_since": "2021-04-06"}
     calls = []
     monkeypatch.setattr(runner_mod, "compare_paper",
                         lambda *a, **k: (calls.append(a), forced)[1])
@@ -160,8 +197,8 @@ def test_runner_snapshot_includes_comparison(tmp_path, bars, monkeypatch):
     assert snap["comparison"]["alert"] is True
     item = [n for n in snap["needs_you"] if n["kind"] == "replay_gap"]
     assert item == [{"kind": "replay_gap",
-                     "text": "Paper and replay disagree by $123.46 with no downtime or "
-                             "manual action to explain it. This may be a bug."}]
+                     "text": "Paper and replay have drifted apart by $111.11 since the last "
+                             "downtime or manual action. This may be a bug."}]
 
 
 def test_comparison_failure_does_not_crash_runner(tmp_path, bars, monkeypatch):
@@ -237,3 +274,73 @@ def test_runner_backfills_gap_without_trading_it(tmp_path, bars):
     run_until(runner, clock, hm(96, 0))
     cmp = runner.state["comparison"]
     assert cmp["days_with_downtime_or_manual"] == 1 and cmp["alert"] is False
+
+
+# --- R17 on the runner's own record: pauses that persist ------------------------------------
+
+def _flipping_targets(strategy, daily, funding):
+    """Large targets that flip sign every day, so a book that stops rebalancing drifts far
+    from the replay within days."""
+    sgn = 1.0 if daily[SYMS[0]].index[-1].day % 2 else -1.0
+    return {"BTCUSDT": 0.9 * sgn, "ETHUSDT": -0.9 * sgn}
+
+
+class EthOutageClient(FakeClient):
+    """From ``outage_from`` until ``outage_to``, ETH's final candles never arrive (its opens
+    do), so the latest closed candle ages and the runner pauses every coin."""
+
+    outage_from = outage_to = None
+
+    def candles(self, pid, granularity, start, end):
+        df = super().candles(pid, granularity, start, end)
+        if (granularity == "FIFTEEN_MINUTE" and pid == PRODUCTS["ETHUSDT"]
+                and self.outage_from is not None and self.clock.ts() < self.outage_to):
+            gone = (df.index >= self.outage_from) & (df.index + BAR <= self.clock.ts())
+            df = df[~gone]
+        return df
+
+
+def test_persisting_pause_no_false_alert(tmp_path, bars, monkeypatch):
+    monkeypatch.setattr("cryptobt.bot.loop.daily_target", _flipping_targets)
+    clock = FakeClock(T0)
+    runner, _, store = make_runner(tmp_path, bars, clock)
+    run_until(runner, clock, hm(95, 10, 30))
+    clock.set(hm(95, 10, 35))
+    store.enqueue_command("pause")  # day 1; never resumed
+    assert runner.run_once() is None
+    run_until(runner, clock, hm(99, 0))  # closes the 23:45 bar of day 98
+    assert runner.loop.paused
+    # no rebalance after the pause (a loss-limit flatten still may, as designed)
+    assert not [f for f in runner.exchange.fills if f.ts >= day(96)]
+    assert runner.state["explained_days"] == [D[k] for k in range(95, 99)] + [D[99]]
+    cmp = runner.state["comparison"]
+    assert abs(cmp["gap_pct"]) > REPLAY_GAP_ALERT  # the replay kept rebalancing
+    assert cmp["drift_usd"] == pytest.approx(0.0, abs=1e-9)  # today is explained: base = today
+    assert cmp["alert"] is False
+    assert cmp["days_with_downtime_or_manual"] == 4
+    assert "replay_gap" not in [x["kind"] for x in store.read_snapshot()["needs_you"]]
+
+
+def test_stale_pause_no_false_alert(tmp_path, bars, monkeypatch):
+    monkeypatch.setattr("cryptobt.bot.loop.daily_target", _flipping_targets)
+    clock = FakeClock(hm(96, 20, 7))
+    runner, client, store = make_runner(tmp_path, bars, clock, client_cls=EthOutageClient)
+    run_until(runner, clock, hm(96, 23))
+    # ETH's final candles stop for 13 hours, across the 00:00 rebalance
+    client.outage_from, client.outage_to = hm(96, 23), hm(97, 12)
+    run_until(runner, clock, hm(97, 11, 45))
+    assert "stale" in kinds(store)
+    assert not [f for f in runner.exchange.fills if hm(96, 23, 45) <= f.ts <= hm(97, 11, 45)]
+    assert not bool(store.bars("BTCUSDT").loc[hm(97, 0), "stale"])  # the replay trades BTC
+    assert bool(store.bars("ETHUSDT").loc[hm(97, 0), "stale"])
+    run_until(runner, clock, hm(98, 0))  # closes day 97's 23:45 bar
+    assert D[96] in runner.state["explained_days"] and D[97] in runner.state["explained_days"]
+    assert abs(runner.state["comparison"]["gap_pct"]) > REPLAY_GAP_ALERT  # replay traded BTC
+    assert runner.state["comparison"]["alert"] is False
+    run_until(runner, clock, hm(99, 0))  # day 98: explained only as the day after
+    assert runner.state["comparison"]["alert"] is False
+    run_until(runner, clock, hm(100, 0))  # day 99: unexplained, measured from day 98's gap
+    cmp = runner.state["comparison"]
+    assert cmp["alert"] is False
+    assert abs(cmp["drift_usd"]) <= REPLAY_GAP_ALERT * PAPER_CAPITAL
+    assert "replay_gap" not in [x["kind"] for x in store.read_snapshot()["needs_you"]]
