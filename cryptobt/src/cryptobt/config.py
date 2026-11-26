@@ -15,6 +15,11 @@ class Period:
     start: pd.Timestamp
     end: pd.Timestamp | None
 
+    @property
+    def end_exclusive(self) -> pd.Timestamp | None:
+        """First instant after the period (end day + 1 day); None if open-ended."""
+        return None if self.end is None else self.end + pd.Timedelta(days=1)
+
 
 def _ts(s: str) -> pd.Timestamp:
     return pd.Timestamp(s, tz="UTC")
