@@ -125,3 +125,37 @@ class SimulatedExchange:
         fill = Fill(ts, symbol, contracts, px, fee)
         self.fills.append(fill)
         return fill
+
+    # --- save / restore (JSON-safe: timestamps as ISO strings) ---
+
+    def to_state(self) -> dict:
+        return {
+            "cash": self.cash,
+            "positions": dict(self._pos),
+            "entries": dict(self._entry),
+            "marks": dict(self._mark),
+            "fills": [{"ts": f.ts.isoformat(), "symbol": f.symbol, "contracts": f.contracts,
+                       "price": f.price, "fee": f.fee} for f in self.fills],
+            "fees_paid": self.fees_paid,
+            "funding_paid": self.funding_paid,
+        }
+
+    @classmethod
+    def from_state(cls, state: dict, slippage_bps: float = SLIPPAGE_BPS,
+                   charge_fees: bool = True) -> "SimulatedExchange":
+        ex = cls(state["cash"], list(state["positions"]), slippage_bps=slippage_bps,
+                 charge_fees=charge_fees)
+        ex._pos = {s: int(n) for s, n in state["positions"].items()}
+        ex._entry = {s: float(p) for s, p in state["entries"].items()}
+        ex._mark = {s: float(p) for s, p in state["marks"].items()}
+        ex.fills = [Fill(_utc(f["ts"]), f["symbol"], int(f["contracts"]), float(f["price"]),
+                         float(f["fee"])) for f in state["fills"]]
+        ex.fees_paid = float(state["fees_paid"])
+        ex.funding_paid = float(state["funding_paid"])
+        return ex
+
+
+def _utc(iso: str) -> pd.Timestamp:
+    """Parse an ISO timestamp saved by ``to_state``; tz-aware stamps come back in UTC."""
+    ts = pd.Timestamp(iso)
+    return ts.tz_convert("UTC") if ts.tzinfo is not None else ts

@@ -1,6 +1,7 @@
 """The 15-minute bot loop and `replay`: the code that would trade live, run on history.
 
-Per bar t (``BotLoop.step``):
+Per bar t (``BotLoop.step`` = ``on_bar_open`` then ``on_bar_close``; steps 1-5 are the open
+half, step 6 the close half):
   1. mark at bar t's open, then apply the funding due in bar t;
   2. on a new UTC day: reset the day's start equity, unlock, drop yesterday's leftovers, and
      if a new complete daily bar exists take today's target and mark every coin pending;
@@ -10,6 +11,10 @@ Per bar t (``BotLoop.step``):
   5. place the diff at bar t's open; an ``OrderRejected`` is counted and the coin stays pending;
   6. mark at bar t's close; if the day's return is <= -DAILY_LOSS_LIMIT, lock: the next bar
      flattens and the book stays flat until the next day's target.
+
+``paused`` stops all orders except the lock flatten (day resets and targets still update;
+pending coins wait for resume). ``request_flatten`` flattens at the next open, like the lock
+path, then pauses. ``to_state``/``restore`` save and resume the loop as JSON-safe dicts.
 """
 from __future__ import annotations
 
@@ -20,7 +25,7 @@ import numpy as np
 import pandas as pd
 
 from cryptobt.bot.contracts import spec_for, target_contracts
-from cryptobt.bot.exchange import Exchange, Fill, OrderRejected, SimulatedExchange
+from cryptobt.bot.exchange import Exchange, Fill, OrderRejected, SimulatedExchange, _utc
 from cryptobt.bot.feed import ReplayFeed
 from cryptobt.bot.targets import daily_target
 from cryptobt.config import DAILY_LOSS_LIMIT, GROSS_CAP
@@ -79,6 +84,9 @@ class BotLoop:
         self.intended_gross: dict[pd.Timestamp, float] = {}
         self.actual_gross: dict[pd.Timestamp, float] = {}
         self.equity_close = math.nan
+        self.paused = False  # no orders except a loss-limit flatten; pending waits
+        self.flatten_requested = False
+        self.recorded_targets: Targets = {}  # day midnight -> the target set that day
 
     def _today_target(self) -> dict[str, float] | None:
         if self._targets is not None:
@@ -87,11 +95,22 @@ class BotLoop:
         target, self._last_daily = _next_target(self.strategy, self.feed, self._last_daily)
         return target
 
+    def request_flatten(self) -> None:
+        """Flatten every coin at the next bar's open, then pause."""
+        self.flatten_requested = True
+
     def step(self, t: pd.Timestamp) -> None:
+        self.on_bar_open(t)
+        self.on_bar_close(t)
+
+    def on_bar_open(self, t: pd.Timestamp) -> None:
+        """Steps 1-5 at bar t's open. Reads only ``open`` and ``stale`` of bar t (live, the
+        close does not exist yet)."""
         feed, ex = self.feed, self.exchange
         feed.set_time(t)
         bar = feed.bar(t)
         opens = {s: float(r["open"]) for s, r in bar.items()}
+        stale = {s: bool(r["stale"]) for s, r in bar.items()}
         ex.mark(opens)
         ex.apply_funding(feed.funding_due(t))
         equity = ex.equity()
@@ -108,12 +127,16 @@ class BotLoop:
                 self.pending = set(self.symbols)
                 self._fresh = True
                 self.intended_gross[self._day] = sum(abs(w) for w in target.values())
+                self.recorded_targets[self._day] = dict(target)
 
         pos = ex.positions()
         rebalancing = False
-        if self.locked:
+        flattening = self.locked or self.flatten_requested
+        if flattening:
             desired = dict.fromkeys(self.symbols, 0)
             act_on = [s for s in self.symbols if pos[s] != 0]
+        elif self.paused:
+            desired, act_on = {}, []  # pending waits for resume
         elif self.pending:
             rebalancing = True
             desired = target_contracts(self.target, equity, opens, GROSS_CAP)
@@ -129,7 +152,7 @@ class BotLoop:
 
         for s in act_on:
             px = opens[s]
-            if bool(bar[s]["stale"]) or not math.isfinite(px):
+            if stale[s] or not math.isfinite(px):
                 continue  # stays pending; retried on the next bar
             diff = int(desired.get(s, 0)) - pos[s]
             if diff:
@@ -142,18 +165,90 @@ class BotLoop:
                 self.pending.discard(s)
                 self._reb_px[s] = px
 
+        if self.flatten_requested and all(n == 0 for n in ex.positions().values()):
+            self.flatten_requested = False
+            self.paused = True
+
         if rebalancing:
             held = ex.positions()
             px = {s: self._reb_px.get(s, opens[s]) for s in self.symbols if held[s]}
             gross = sum(abs(held[s]) * self._size[s] * p for s, p in px.items() if math.isfinite(p))
             self.actual_gross[self._day] = gross / self._reb_equity
 
+    def on_bar_close(self, t: pd.Timestamp) -> None:
+        """Step 6: mark at bar t's close, record ``equity_close``, check the loss limit."""
+        ex = self.exchange
+        bar = self.feed.bar(t)
         ex.mark({s: float(r["close"]) for s, r in bar.items()})
         self.equity_close = ex.equity()
         if not self.locked and self.equity_close / self._day_start - 1 <= -DAILY_LOSS_LIMIT:
             self.locked = True
             self.pending = set()
             self.loss_limit_days.append(self._day)
+
+    # --- save / restore (JSON-safe: ISO timestamps, sorted lists, NaN as None) ---
+
+    def to_state(self) -> dict:
+        return {
+            "last_daily": _iso(self._last_daily),
+            "day_id": self._day_id,
+            "day": _iso(self._day),
+            "day_start": _num(self._day_start),
+            "locked": self.locked,
+            "target": {c: _num(w) for c, w in self.target.items()},
+            "pending": sorted(self.pending),
+            "fresh": self._fresh,
+            "paused": self.paused,
+            "flatten_requested": self.flatten_requested,
+            "reb_equity": _num(self._reb_equity),
+            "reb_px": {s: _num(p) for s, p in self._reb_px.items()},
+            "rejected_orders": self.rejected_orders,
+            "untradable_days": self.untradable_days,
+            "loss_limit_days": [_iso(d) for d in self.loss_limit_days],
+            "intended_gross": {_iso(d): _num(v) for d, v in self.intended_gross.items()},
+            "actual_gross": {_iso(d): _num(v) for d, v in self.actual_gross.items()},
+            "recorded_targets": {_iso(d): {c: _num(x) for c, x in w.items()}
+                                 for d, w in self.recorded_targets.items()},
+            "equity_close": _num(self.equity_close),
+        }
+
+    def restore(self, state: dict) -> None:
+        self._last_daily = _ts(state["last_daily"])
+        self._day_id = state["day_id"]
+        self._day = _ts(state["day"])
+        self._day_start = _flt(state["day_start"])
+        self.locked = bool(state["locked"])
+        self.target = {s: _flt(w) for s, w in state["target"].items()}
+        self.pending = set(state["pending"])
+        self._fresh = bool(state["fresh"])
+        self.paused = bool(state["paused"])
+        self.flatten_requested = bool(state["flatten_requested"])
+        self._reb_equity = _flt(state["reb_equity"])
+        self._reb_px = {s: _flt(p) for s, p in state["reb_px"].items()}
+        self.rejected_orders = int(state["rejected_orders"])
+        self.untradable_days = int(state["untradable_days"])
+        self.loss_limit_days = [_ts(d) for d in state["loss_limit_days"]]
+        self.intended_gross = {_ts(d): _flt(v) for d, v in state["intended_gross"].items()}
+        self.actual_gross = {_ts(d): _flt(v) for d, v in state["actual_gross"].items()}
+        self.recorded_targets = {_ts(d): {s: _flt(w) for s, w in ws.items()}
+                                 for d, ws in state["recorded_targets"].items()}
+        self.equity_close = _flt(state["equity_close"])
+
+
+def _iso(t: pd.Timestamp | None) -> str | None:
+    return None if t is None else t.isoformat()
+
+
+def _ts(iso: str | None) -> pd.Timestamp | None:
+    return None if iso is None else _utc(iso)
+
+
+def _num(x: float) -> float | None:
+    return None if x is None or not math.isfinite(x) else float(x)
+
+
+def _flt(x: float | None) -> float:
+    return math.nan if x is None else float(x)
 
 
 def _period(index: pd.DatetimeIndex, start: pd.Timestamp,
