@@ -1,4 +1,4 @@
-"""End-to-end pipeline: develop -> select -> validate -> combine -> freeze -> holdout.
+"""End-to-end pipeline: develop -> select -> validate -> combine -> freeze -> rehearse -> holdout.
 
 Everything lives under one root directory:
   data_cache/            Binance monthly zips (see data.binance)
@@ -6,6 +6,8 @@ Everything lives under one root directory:
   state/selected.json    chosen params and their status per strategy
   state/devval_returns.csv  survivors' DEV+VALIDATION daily returns (for combine)
   state/freeze.json ...  holdout guard files
+  state/freeze_history.jsonl  one line per freeze
+  state/rehearsal_verdicts.json  verdicts of the holdout rehearsal on 2024
   state/basis.json       Coinbase vs Binance venue gap check
   reports/<stage>/report.html
 """
@@ -101,6 +103,10 @@ class Paths:
     @property
     def verdicts(self) -> Path:
         return self.state / "holdout_verdicts.json"
+
+    @property
+    def rehearsal_verdicts(self) -> Path:
+        return self.state / "rehearsal_verdicts.json"
 
     def report_dir(self, stage: str) -> Path:
         return self.root / "reports" / stage
@@ -311,6 +317,8 @@ def _common_notes(p: Paths) -> list[str]:
         "Rebalancing back to target weights each bar is not charged (slight cost understatement).",
         f"Fees are {config.TAKER_FEE_BPS:g}/{config.SLIPPAGE_BPS:g} bps. "
         "That is the taker fee and slippage per unit traded; the stress test doubles both.",
+        "Daily-bar strategies are tested on daily bars; the intraday 3% loss limit cannot trigger "
+        "for them. Stage 3 replays them on 15-minute bars.",
     ]
     if config.PLACEHOLDER_FEES:
         notes.append("Fees are placeholders until the published Coinbase schedule is entered in config.py.")
@@ -564,14 +572,15 @@ def freeze(root: Path, git_info: GitInfo = None) -> str:
     return guard.freeze(manifest)
 
 
-def holdout(root: Path, rerun_reason: str | None = None, git_info: GitInfo = None) -> dict[str, dict]:
-    """Open the holdout once and apply the pass bar to the frozen survivors.
+REHEARSAL_PERIOD = VALIDATION  # stand-in for the holdout; ends 2024-12-31, never touches HOLDOUT
+REHEARSAL_BANNER = "Rehearsal on 2024 data, not the holdout"
+COMBINATION_NOTE = ("Combination weights are effectively inverse-volatility over strategies with positive "
+                    "mean returns in the last 60 days of 2024.")
 
-    Every check that can fail predictably runs before the guard opens the holdout.
-    """
-    p = Paths(Path(root))
-    guard = _guard(p, git_info)
-    manifest = guard.frozen_manifest()  # the frozen selection, not the live selected.json
+
+def _pre_open_checks(p: Paths, manifest: dict) -> dict[str, Strategy]:
+    """Everything that can fail predictably before the holdout opens. Returns the
+    survivors' strategies, built from the manifest."""
     survivors = [n for n in _strategy_names(manifest) if manifest[n].get("status") == "validated"]
     strategies = {n: _build(n, manifest[n]["params"]) for n in survivors}
     _check_combination(manifest, survivors)
@@ -580,19 +589,35 @@ def holdout(root: Path, rerun_reason: str | None = None, git_info: GitInfo = Non
     lacking = _holdout_data_missing(p.cache, symbols)
     if lacking:
         raise PipelineError(f"holdout data missing for {', '.join(lacking)}, run `python -m cryptobt download`")
-    if (rerun_reason or "").strip() and not guard.is_open:
-        raise PipelineError("no holdout run to re-run yet; run holdout without --rerun-reason first")
     trials = manifest.get("_trials", {})
     no_snapshot = [n for n in survivors if n not in trials]
     if no_snapshot:
         raise PipelineError(f"frozen manifest has no trial snapshot for {', '.join(no_snapshot)}")
     if (manifest.get("_combination") or {}).get("status") == "fitted" and "_trials_all" not in manifest:
         raise PipelineError("frozen manifest has no all-strategy trial snapshot for the combination; re-run freeze")
-    guard.open(rerun_reason)  # also checks the worktree is clean and HEAD is the frozen commit
+    return strategies
 
+
+def _final_run(
+    p: Paths,
+    manifest: dict,
+    strategies: dict[str, Strategy],
+    period: Period,
+    dev_val: Period,
+    guard: HoldoutGuard,
+    stage: str,
+    verdicts_path: Path,
+    rerun_label: str | None = None,
+    banner: str | None = None,
+    extra_notes: Sequence[str] = (),
+) -> dict[str, dict]:
+    """The holdout code path: survivors, the combination and both baselines at 1x, 2x and
+    maker costs on ``period``, judged by ``pass_bar`` with ``dev_val`` as the earlier
+    history, then verdicts and the report. Shared by ``holdout`` and ``rehearse``."""
+    trials = manifest.get("_trials", {})
     costs = [_one_x(), _two_x(), _maker()]
     base: dict[str, list[BacktestResult]] = {
-        b: evaluate_many(REGISTRY[b](), HOLDOUT, costs, guard, p.cache) for b in BASELINES}
+        b: evaluate_many(REGISTRY[b](), period, costs, guard, p.cache) for b in BASELINES}
     bh, ma = base["buyhold_btc"][0], base["ma_btc"][0]
 
     verdicts: dict[str, dict] = {}
@@ -601,8 +626,8 @@ def holdout(root: Path, rerun_reason: str | None = None, git_info: GitInfo = Non
     daily = {"h1": {}, "h2": {}, "mk": {}, "dv": {}}
     for n, strat in strategies.items():
         n_trials, sharpes = int(trials[n]["n_trials"]), list(trials[n]["sharpes"])
-        h1, h2, mk = evaluate_many(strat, HOLDOUT, costs, guard, p.cache)
-        dv = evaluate(strat, DEV_VAL, _one_x(), guard, p.cache)
+        h1, h2, mk = evaluate_many(strat, period, costs, guard, p.cache)
+        dv = evaluate(strat, dev_val, _one_x(), guard, p.cache)
         gate = pass_bar(h1, h2, dv, bh, ma, n_trials, sharpes)
         verdicts[n] = {"label": gate.label, "passed": gate.passed, "checks": gate.checks, "values": gate.values}
         rows.append(_row(n, h1, gate.label, n_trials, h2, gate.values["deflated_sharpe"]))
@@ -632,14 +657,17 @@ def holdout(root: Path, rerun_reason: str | None = None, git_info: GitInfo = Non
         equity[b], dd[b] = h1.equity, _drawdown(h1.equity)
         maker_notes.append((b, mk))
 
-    _write_json(p.verdicts, verdicts)
-    notes = _common_notes(p)
+    _write_json(verdicts_path, verdicts)
+    notes = list(extra_notes) + _common_notes(p)
     notes.append("Variants tried and the deflated Sharpe pool each strategy family (every s4_pairs_* "
                  "variant counts for each pairs strategy); the combination counts every logged variant "
                  f"of every strategy ({int((manifest.get('_trials_all') or {}).get('n_trials', 0))}).")
+    notes.append("The Sharpe gates compare Sharpe ratios on daily-compounded returns; the table shows "
+                 "Sharpe at each strategy's own bar frequency.")
     if COMBINATION in verdicts:
         notes.append("The combination rebalances daily between strategies at fixed weights; "
                      "that rebalancing is not charged.")
+        notes.append(COMBINATION_NOTE)
     else:
         notes.append(f"No combination was run ({comb.get('reason', 'not fitted')}).")
     for n, mk in maker_notes:
@@ -647,9 +675,56 @@ def holdout(root: Path, rerun_reason: str | None = None, git_info: GitInfo = Non
             f"Maker-fee scenario ({config.MAKER_FEE_BPS:g}/{config.SLIPPAGE_BPS:g} bps, not used by the gates): "
             f"{n} total return {total_return(mk.returns) * 100:.1f}%, "
             f"Sharpe {sharpe(mk.returns, BARS_PER_YEAR[mk.freq]):.2f}.")
-    write_report(ReportData("holdout", rows, equity, dd, notes, rerun_label=guard.rerun_label),
-                 p.report_dir("holdout"))
+    write_report(ReportData(stage, rows, equity, dd, notes, rerun_label=rerun_label, banner=banner),
+                 p.report_dir(stage))
     return verdicts
+
+
+def holdout(root: Path, rerun_reason: str | None = None, git_info: GitInfo = None) -> dict[str, dict]:
+    """Open the holdout once and apply the pass bar to the frozen survivors.
+
+    Every check that can fail predictably runs before the guard opens the holdout.
+    """
+    p = Paths(Path(root))
+    guard = _guard(p, git_info)
+    manifest = guard.frozen_manifest()  # the frozen selection, not the live selected.json
+    strategies = _pre_open_checks(p, manifest)
+    if (rerun_reason or "").strip() and not guard.is_open:
+        raise PipelineError("no holdout run to re-run yet; run holdout without --rerun-reason first")
+    guard.open(rerun_reason)  # also checks the worktree, HEAD and package versions against the freeze
+    return _final_run(p, manifest, strategies, HOLDOUT, DEV_VAL, guard, "holdout", p.verdicts,
+                      rerun_label=guard.rerun_label)
+
+
+def rehearse(root: Path) -> dict[str, dict]:
+    """Run the full holdout code path on a stand-in period (VALIDATION, 2024) with
+    DEV as the earlier history. Never opens, writes or otherwise changes the guard.
+
+    Uses the frozen manifest when there is one, else the live selection with a fresh
+    trial snapshot (so it can run before the freeze too).
+    """
+    p = Paths(Path(root))
+    guard = _guard(p, None)  # read only: frozen_manifest() and the is_open check in evaluate
+    if guard.is_frozen:
+        manifest, source = guard.frozen_manifest(), "frozen manifest"
+    else:
+        sel = _load_selected(p)
+        names = _strategy_names(sel)
+        pending = [n for n in names if sel[n].get("status") not in DECIDED]
+        if not names or pending:
+            raise PipelineError("run validate first")
+        if "_combination" not in sel:
+            raise PipelineError("run combine first")
+        manifest = dict(sel)
+        manifest.update(_trial_snapshot(p, names))
+        source = "live selection (not frozen yet)"
+    strategies = _pre_open_checks(p, manifest)
+    notes = [f"Rehearsal: the holdout code path run on {REHEARSAL_PERIOD.name} "
+             f"({REHEARSAL_PERIOD.start.date()} to {REHEARSAL_PERIOD.end.date()}) as a stand-in for the holdout, "
+             f"with {DEV.name} as the earlier history. Selection from the {source}. "
+             "The holdout guard was not touched, and bars from 2025 on are dropped before any signal is computed."]
+    return _final_run(p, manifest, strategies, REHEARSAL_PERIOD, DEV, guard, "rehearsal",
+                      p.rehearsal_verdicts, banner=REHEARSAL_BANNER, extra_notes=notes)
 
 
 # ---------------------------------------------------------------- basis check

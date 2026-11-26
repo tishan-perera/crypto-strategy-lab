@@ -45,6 +45,8 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("freeze", parents=[common], help="freeze the selection before the holdout")
     h = sub.add_parser("holdout", parents=[common], help="open the holdout and apply the pass bar")
     h.add_argument("--rerun-reason")
+    sub.add_parser("rehearse", parents=[common],
+                   help="run the holdout code path on 2024 data without opening the holdout")
     sub.add_parser("basis", parents=[common], help="Coinbase vs Binance venue gap check")
     return ap
 
@@ -91,6 +93,11 @@ def main(argv: list[str] | None = None, git_info=None) -> int:
             for name, v in verdicts.items():
                 print(f"{name}: {v['label']}")
             print(f"report: {root / 'reports' / 'holdout' / 'report.html'}")
+        elif args.cmd == "rehearse":
+            verdicts = pipeline.rehearse(root)
+            for name, v in verdicts.items():
+                print(f"{name}: {v['label']} (rehearsal)")
+            print(f"report: {root / 'reports' / 'rehearsal' / 'report.html'}")
         elif args.cmd == "basis":
             data = pipeline.basis(root)
             if data["status"] == "ok":

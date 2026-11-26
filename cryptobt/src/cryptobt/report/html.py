@@ -24,6 +24,7 @@ STAGE_TITLES = {
     "development": "Development stage",
     "validation": "Validation stage",
     "holdout": "Holdout stage",
+    "rehearsal": "Holdout rehearsal",
 }
 # Strategies drawn as muted dashed baselines rather than coloured series.
 BASELINE_NAMES = {"buyhold_btc", "ma_btc"}
@@ -59,12 +60,13 @@ class StrategyRow:
 
 @dataclass
 class ReportData:
-    stage: Literal["development", "validation", "holdout"]
+    stage: Literal["development", "validation", "holdout", "rehearsal"]
     rows: list[StrategyRow]
     equity: dict[str, pd.Series]
     drawdown: dict[str, pd.Series]
     notes: list[str]
     rerun_label: str | None = None
+    banner: str | None = None  # neutral information banner (e.g. a rehearsal), never amber
 
 
 # ---------- formatting ----------
@@ -193,6 +195,14 @@ BANNER_CSS = """
 :root{--amber:#F59E0B;--amber-soft:rgba(245,158,11,.14)}
 .banner{background:var(--amber-soft);border:1px solid var(--amber);border-left-width:8px;border-radius:var(--radius);
 padding:calc(var(--space)*2) calc(var(--space)*3);margin-bottom:calc(var(--space)*3);font-weight:600}
+"""
+
+
+# A neutral banner for information that needs no action (navy text on a teal tint).
+INFO_CSS = """
+.info{background:var(--teal-soft);border:1px solid var(--border);border-left:8px solid var(--teal);
+border-radius:var(--radius);padding:calc(var(--space)*2) calc(var(--space)*3);margin-bottom:calc(var(--space)*3);
+font-weight:600;color:var(--text)}
 """
 
 
@@ -335,6 +345,8 @@ def build_html(data: ReportData, generated: date | None = None) -> str:
     banner = ""
     if data.rerun_label:
         banner = (f'<div class="banner" role="status">{_esc(data.rerun_label)}</div>')
+    if data.banner:
+        banner += f'<div class="info" role="note">{_esc(data.banner)}</div>'
     notes = "".join(f"<li>{_esc(n)}</li>" for n in data.notes) or '<li class="empty">No notes.</li>'
     eq = _line_chart(data.equity, log=True, fmt_y=lambda v: f"{v:.2f}x", label="Growth of 1 unit, log scale", rebase=True)
     dd = _line_chart(data.drawdown, log=False, fmt_y=lambda v: f"{v * 100:.0f}%", label="Drawdown from peak")
@@ -343,7 +355,7 @@ def build_html(data: ReportData, generated: date | None = None) -> str:
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>cryptobt report: {stage}</title>
 <style>{_font_css()}
-{CSS}{BANNER_CSS if data.rerun_label else ''}</style></head>
+{CSS}{BANNER_CSS if data.rerun_label else ''}{INFO_CSS if data.banner else ''}</style></head>
 <body><div class="topline"></div>
 <main>
 <h1>{stage}</h1>

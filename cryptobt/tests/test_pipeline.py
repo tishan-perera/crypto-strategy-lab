@@ -767,3 +767,91 @@ def test_freeze_manifest_records_package_versions(root, monkeypatch):
     _killed_only_freeze(root, monkeypatch)
     manifest = json.loads((root / "state" / "freeze.json").read_text())["manifest"]
     assert manifest["_packages"] == {"numpy": "9.9"}
+
+
+# ---------------------------------------------------------------- I5: rehearsal
+
+REHEARSAL_BANNER = "Rehearsal on 2024 data, not the holdout"
+M1_NOTE = ("Daily-bar strategies are tested on daily bars; the intraday 3% loss limit cannot trigger "
+           "for them. Stage 3 replays them on 15-minute bars.")
+M5_NOTE = ("Combination weights are effectively inverse-volatility over strategies with positive mean "
+           "returns in the last 60 days of 2024.")
+
+
+def _frozen_with_survivors(root: Path, monkeypatch) -> list[str]:
+    develop_and_select(root)
+    assert run(root, "validate") == 0
+    assert run(root, "combine") == 0
+    monkeypatch.setattr(config, "PLACEHOLDER_FEES", False)
+    assert run(root, "freeze") == 0
+    sel = selected(root)
+    return [n for n in TEST_STRATS if sel[n]["status"] == "validated"]
+
+
+def test_rehearse_runs_holdout_path_on_2024_without_touching_guard(root, monkeypatch, capsys):
+    survivors = _frozen_with_survivors(root, monkeypatch)
+    state = root / "state"
+    before = {f.name: f.read_bytes() for f in state.iterdir() if f.name.startswith(("freeze", "holdout"))}
+    calls = []
+    real_pass_bar = pipeline.pass_bar
+
+    def spy(holdout, holdout_2x, dev_val, bh, ma, n_trials, sharpes):
+        calls.append((holdout, dev_val, bh))
+        return real_pass_bar(holdout, holdout_2x, dev_val, bh, ma, n_trials, sharpes)
+
+    monkeypatch.setattr(pipeline, "pass_bar", spy)
+    capsys.readouterr()
+    assert run(root, "rehearse") == 0
+    assert "rehearsal" in capsys.readouterr().out
+
+    # the guard is untouched: never opened, freeze files byte-identical, no holdout verdicts
+    assert not (state / "holdout_opened.json").exists()
+    assert not (state / "holdout_verdicts.json").exists()
+    after = {f.name: f.read_bytes() for f in state.iterdir() if f.name.startswith(("freeze", "holdout"))}
+    assert after == before
+
+    # every survivor and the combination went through pass_bar on the stand-in period
+    assert len(calls) == len(survivors) + 1
+    for h, dv, bh in calls:
+        assert h.returns.index[0] >= VALIDATION.start and h.returns.index[-1] < VALIDATION.end_exclusive
+        assert dv.returns.index[-1] < DEV.end_exclusive  # dev_val is DEV only
+        assert bh.returns.index[-1] < VALIDATION.end_exclusive
+        assert (bh.funding == 0).all()
+
+    verdicts = json.loads((state / "rehearsal_verdicts.json").read_text())
+    assert set(verdicts) == set(survivors) | {"combination", "buyhold_btc", "ma_btc"}
+    html = (root / "reports" / "rehearsal" / "report.html").read_text()
+    assert REHEARSAL_BANNER in html
+    assert M1_NOTE in html and M5_NOTE in html and "Maker-fee scenario" in html
+    assert "#F59E0B" not in html  # amber is only for "needs a human"
+
+    # the real holdout still opens afterwards
+    assert run(root, "holdout") == 0
+    real = (root / "reports" / "holdout" / "report.html").read_text()
+    assert REHEARSAL_BANNER not in real and M5_NOTE in real and M1_NOTE in real
+
+
+def test_rehearse_before_freeze_uses_live_selection(root, capsys):
+    develop_and_select(root)
+    assert run(root, "validate") == 0
+    assert run(root, "combine") == 0
+    assert run(root, "rehearse") == 0
+    assert not (root / "state" / "freeze.json").exists()
+    html = (root / "reports" / "rehearsal" / "report.html").read_text()
+    assert "live selection (not frozen yet)" in html
+
+
+def test_rehearse_runs_the_pre_open_checks(root, capsys):
+    guard = HoldoutGuard(root / "state", git_info=fake_git)
+    guard.freeze({"nope": {"params": {}, "variant_id": 0, "status": "validated"},
+                  "_combination": {"status": "skipped", "reason": "x"}})
+    assert run(root, "rehearse") == 1
+    assert "unknown strategy" in capsys.readouterr().err
+
+
+def test_rehearse_requires_combine_first(root, capsys):
+    develop_and_select(root)
+    assert run(root, "validate") == 0
+    capsys.readouterr()
+    assert run(root, "rehearse") == 1
+    assert "run combine first" in capsys.readouterr().err
