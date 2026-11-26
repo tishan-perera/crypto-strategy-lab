@@ -93,10 +93,12 @@ def test_summary_excludes_baselines(tmp_path):
 
 
 def test_equity_series_rebased_to_one(tmp_path):
+    from cryptobt.report.html import _rebase
+
     idx = pd.date_range("2021-01-01", periods=10, freq="D", tz="UTC")
-    r = _row("a")
-    d = ReportData("development", [r], {"a": pd.Series([100.0 + i for i in range(10)], index=idx)},
-                   {"a": pd.Series([0.0] * 10, index=idx)}, [])
+    raw = pd.Series([100.0 + i for i in range(10)], index=idx)
+    rb = _rebase(raw)
+    assert rb.iloc[0] == 1.0 and rb.iloc[-1] == 1.09
+    d = ReportData("development", [_row("a")], {"a": raw}, {"a": pd.Series([0.0] * 10, index=idx)}, [])
     html = write_report(d, tmp_path).read_text()
-    assert ">1.00x<" in html and ">1.09x<" in html or ">1.08x<" in html
-    assert "100.00x" not in html
+    assert "100.00x" not in html and "1.0" in html

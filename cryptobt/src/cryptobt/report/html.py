@@ -165,8 +165,9 @@ tr.base td{color:var(--text-2)}
 .chip.pass{background:var(--teal-soft);border-color:var(--teal)}
 .chip.fail,.chip.fragile,.chip.other{background:rgba(11,31,51,.06)}
 .chip.fragile{border-style:dashed;border-color:var(--text-3)}
-svg.chart{width:100%;height:auto;display:block}
-svg text{font-family:var(--font-mono);font-size:17px;fill:var(--text-3)}
+svg.chart{width:100%;max-width:880px;height:auto;display:block}
+svg text{font-family:var(--font-mono);font-size:12px;fill:var(--text-3)}
+@media(max-width:600px){svg.chart text{font-size:22px}}
 .legend{list-style:none;padding:0;margin:var(--space) 0 0;display:flex;flex-wrap:wrap;gap:var(--space) calc(var(--space)*2);font-size:13px}
 .legend li{display:flex;align-items:center;gap:var(--space)}
 .legend svg{width:24px;height:8px;flex:none}
@@ -237,10 +238,16 @@ def _legend(styles: dict[str, tuple[str, str, str]]) -> str:
     return f'<ul class="legend">{"".join(items)}</ul>'
 
 
+def _rebase(s: pd.Series) -> pd.Series:
+    """Divide by the first value so the line starts at exactly 1.0 (needs positive values)."""
+    return s / s.iloc[0] if len(s) else s
+
+
 def _line_chart(series: dict[str, pd.Series], *, log: bool, fmt_y, label: str, rebase: bool = False) -> str:
+    assert log or not rebase, "rebase needs positive values: use log=True (positive cleaning)"
     cleaned = {k: _clean(v, positive=log) for k, v in series.items()}
     if rebase:  # every line starts at 1.00x at its first valid value
-        cleaned = {k: (v / v.iloc[0] if len(v) else v) for k, v in cleaned.items()}
+        cleaned = {k: _rebase(v) for k, v in cleaned.items()}
     cleaned = {k: v for k, v in cleaned.items() if len(v) >= 2}
     if not cleaned:
         return '<p class="empty">No data to chart.</p>'
@@ -342,7 +349,7 @@ def build_html(data: ReportData, generated: date | None = None) -> str:
 <p class="sub">Each row is one strategy. Percentages are shown to one decimal place; dashes mean no value was available.</p>
 {_table(data.rows)}</section>
 <section class="card"><h2>How the money would have grown</h2>
-<p class="sub">Value of one unit invested at the start, on a log scale so equal percentage moves look equal.</p>
+<p class="sub">Growth of 1, each line starting from its first day of data. Log scale, so equal percentage moves look equal.</p>
 {eq}</section>
 <section class="card"><h2>How far each strategy fell from its peak</h2>
 <p class="sub">Drawdown over time. Deeper dips mean larger losses before recovery.</p>
