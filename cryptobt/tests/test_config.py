@@ -75,3 +75,14 @@ def test_per_coin_fees_from_reference_prices():
 
 def test_bars_per_year():
     assert c.BARS_PER_YEAR == {"15min": 365 * 96, "1h": 365 * 24, "1D": 365}
+
+
+def test_bot_replay_constants():
+    assert c.COINBASE_TICKS == {"BTCUSDT": 5.0, "ETHUSDT": 0.5, "SOLUSDT": 0.01, "XRPUSDT": 0.0001}
+    assert set(c.COINBASE_TICKS) == set(c.SYMBOLS)
+    assert c.VENUE_LEVERAGE_CAP == 10.0
+    assert c.REPLAY_CAPITAL == 500.0
+    assert c.CAPITAL_GRID == (500, 1000, 2000, 3000, 5000, 7500, 10000, 20000, 50000, 100000)
+    assert c.REFERENCE_CAPITAL == 1_000_000.0
+    assert c.TRACK_MIN_CORR == 0.95
+    assert c.TRACK_MAX_ANN_DIFF == 0.03

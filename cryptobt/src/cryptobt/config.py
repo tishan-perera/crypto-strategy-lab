@@ -65,6 +65,19 @@ COINBASE_CONTRACTS: dict[str, tuple[float, float]] = {
     "XRPUSDT": (500.0, 1.2514),
 }
 
+# Price tick per contract (per contract specs; verify before live).
+COINBASE_TICKS: dict[str, float] = {
+    "BTCUSDT": 5.0, "ETHUSDT": 0.5, "SOLUSDT": 0.01, "XRPUSDT": 0.0001,
+}
+
+# Stage 3 replay (simulated Coinbase exchange + bot loop)
+VENUE_LEVERAGE_CAP = 10.0
+REPLAY_CAPITAL = 500.0
+CAPITAL_GRID = (500, 1000, 2000, 3000, 5000, 7500, 10000, 20000, 50000, 100000)
+REFERENCE_CAPITAL = 1_000_000.0
+TRACK_MIN_CORR = 0.95
+TRACK_MAX_ANN_DIFF = 0.03
+
 
 def fee_bps_per_contract(notional_usd: float, commission_bps: float,
                          min_usd: float, exchange_usd: float) -> float:
