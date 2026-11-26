@@ -94,7 +94,7 @@ class PaperRunner:
         self._spawn = spawn
         self._started = False
         self._spawned = False
-        self._stopped = False
+        self._pending_events: list[tuple[str, dict]] = []
         self._opened_here: set[pd.Timestamp] = set()  # bars whose open half ran in this process
         self.loop: BotLoop | None = None
         self.exchange: SimulatedExchange | None = None
@@ -111,21 +111,26 @@ class PaperRunner:
         from cryptobt.pipeline import _build  # heavy import, only when the runner starts
         return _build(STRATEGY, frozen_params(self.freeze_path))
 
-    def start(self) -> None:
+    def start(self, clear_stop: bool = False) -> int | None:
         """Load or initialise state, verify products, prime the feed, log ``start`` and keep
-        the Mac awake. Calling it again does nothing."""
+        the Mac awake. Calling it again does nothing.
+
+        A ``stop`` is durable: if the saved state says stopped, this returns 0 at once and
+        writes nothing, unless ``clear_stop`` (a deliberate start by hand, e.g. ``paper run``)."""
         if self._started:
-            return
-        now = self._now()
+            return None
         symbols = list(self.feed.symbols)
         if symbols != list(PAPER_PRODUCTS):
             raise ValueError(f"feed symbols {symbols} differ from PAPER_PRODUCTS "
                              f"{list(PAPER_PRODUCTS)}")
+        saved = self.store.load_state()
+        if saved is not None and saved.get("stopped") and not clear_stop:
+            return 0
+        now = self._now()
         verify = getattr(self.feed.client, "verify_products", None)
         if callable(verify):
             verify(dict(self.feed.products))
         strategy = self._build_strategy()
-        saved = self.store.load_state()
         first = saved is None
         if first:
             self.exchange = SimulatedExchange(PAPER_CAPITAL, symbols)
@@ -152,15 +157,17 @@ class PaperRunner:
                 "max_drawdown": 0.0,
                 "equity_series": {},
                 "last_check": None,
+                "stopped": False,
             }
         else:
             self.exchange = SimulatedExchange.from_state(saved["exchange"], symbols=symbols)
             self.loop = BotLoop(strategy, self.feed, self.exchange)
             self.loop.restore(saved["loop"])
             self.state = {k: v for k, v in saved.items() if k not in ("loop", "exchange")}
+            self.state["stopped"] = False
         self.feed.prime(now)
-        self.store.append_event("start", first=first, paper_start=self.state["paper_start"],
-                                symbols=symbols)
+        self._event("start", first=first, paper_start=self.state["paper_start"],
+                    symbols=symbols)
         if self.keep_awake and not self._spawned:
             self._spawned = True
             try:
@@ -169,10 +176,13 @@ class PaperRunner:
                 pass  # not on a Mac: run without the keep-awake assertion
         self._started = True
         self._save()
+        return None
 
     def run_forever(self) -> int:
-        """Run until a ``stop`` command; returns the exit code (0)."""
-        self.start()
+        """Run until a ``stop`` command (or a durable stop at start); returns 0."""
+        rc = self.start()
+        if rc is not None:
+            return rc
         while True:
             rc = self.run_once()
             if rc is not None:
@@ -184,7 +194,9 @@ class PaperRunner:
     def run_once(self, now=None) -> int | None:
         """One iteration: apply commands, then run the cycle for the current boundary if it
         is due. Returns 0 after a ``stop`` command, else None."""
-        self.start()
+        rc = self.start()
+        if rc is not None:
+            return rc
         if self._apply_commands():
             return 0
         now = self._now() if now is None else _ts(now)
@@ -193,9 +205,17 @@ class PaperRunner:
 
     # --- state -----------------------------------------------------------
 
+    def _event(self, kind: str, **fields) -> None:
+        """Queue an event; ``_save`` logs it only after the state that makes it true is kept,
+        so a crash never leaves (or, on restart, duplicates) an event for unsaved state."""
+        self._pending_events.append((kind, fields))
+
     def _save(self) -> None:
         self.store.save_state({**self.state, "loop": self.loop.to_state(),
                                "exchange": self.exchange.to_state()})
+        events, self._pending_events = self._pending_events, []
+        for kind, fields in events:
+            self.store.append_event(kind, **fields)
         self.store.write_snapshot(self.build_snapshot())
 
     def _paper_start(self) -> pd.Timestamp:
@@ -228,15 +248,15 @@ class PaperRunner:
             elif cmd == "flatten":
                 self.loop.request_flatten()
             elif cmd == "stop":
-                self._stopped = True
-            self.store.append_event("command", id=cid, cmd=cmd, **fields)
+                self.state["stopped"] = True  # durable: a restart stays stopped
+            self._event("command", id=cid, cmd=cmd, **fields)
+            if cmd == "stop":
+                self._event("stop", last_opened=self.state["last_opened"])
             applied.append(cid)
             del applied[:-KEEP_COMMAND_IDS]
-            self._save()
+            self._save()  # state, then its events, then the snapshot
             self.store.ack_command(cid)
-            if self._stopped:
-                self.store.append_event("stop", last_opened=self.state["last_opened"])
-                self._save()
+            if self.state["stopped"]:
                 return True
         return False
 
@@ -250,12 +270,13 @@ class PaperRunner:
         lo, lc = _parse(self.state["last_opened"]), _parse(self.state["last_closed"])
         if lo is not None and lo != lc:
             self._close(lo)
+            now = max(now, self._now())  # close_bar can block (retries in an outage)
         if (now - b).total_seconds() > LATE_OPEN_SECONDS:
             return  # b's open is in the past: wait for the next boundary
         if b - last > BAR:
             missed = int((b - last) // BAR) - 1
             gap = {"from": _iso(last + BAR), "to": _iso(b), "missed": missed}
-            self.store.append_event("downtime", **gap)
+            self._event("downtime", **gap)
             self.state["downtime"].append(gap)
             del self.state["downtime"][:-KEEP_DOWNTIME]
             try:
@@ -281,7 +302,7 @@ class PaperRunner:
             self.state["equity_series"][t.strftime("%Y-%m-%d")] = eq
         days = self.loop.loss_limit_days
         for d in days[int(self.state["loss_limit_logged"]):]:
-            self.store.append_event("loss_limit", day=_iso(d), bar=_iso(t), equity=_num(eq))
+            self._event("loss_limit", day=_iso(d), bar=_iso(t), equity=_num(eq))
         self.state["loss_limit_logged"] = len(days)
         self._save()
 
@@ -293,7 +314,7 @@ class PaperRunner:
         if stale:
             if self.state["stale_since"] is None:
                 self.state["stale_since"] = _iso(b)
-                self.store.append_event("stale", bar=_iso(b), age_bars=int(age))
+                self._event("stale", bar=_iso(b), age_bars=int(age))
             was_paused, was_flattening = loop.paused, loop.flatten_requested
             loop.paused = True  # this open only: no orders but a lock or requested flatten
         else:
@@ -313,21 +334,20 @@ class PaperRunner:
         if self.state["resume_after_flatten"] and not loop.flatten_requested:
             self.state["resume_after_flatten"] = False
             loop.resume()
-            self.store.append_event("command", cmd="resume", applied_after_flatten=True,
-                                    bar=_iso(b))
+            self._event("command", cmd="resume", applied_after_flatten=True, bar=_iso(b))
         self._log_open_events()
         self._save()
 
     def _log_open_events(self) -> None:
         fills = self.exchange.fills
         for f in fills[int(self.state["fills_logged"]):]:
-            self.store.append_event("fill", bar=_iso(f.ts), symbol=f.symbol,
+            self._event("fill", bar=_iso(f.ts), symbol=f.symbol,
                                     contracts=f.contracts, price=f.price, fee=f.fee)
         self.state["fills_logged"] = len(fills)
         last = _parse(self.state["last_target_logged"])
         for d, w in sorted(self.loop.recorded_targets.items()):
             if last is None or d > last:
-                self.store.append_event("target", day=_iso(d),
+                self._event("target", day=_iso(d),
                                         weights={s: _num(x) for s, x in w.items()})
                 self.state["last_target_logged"] = _iso(d)
 
@@ -340,7 +360,6 @@ class PaperRunner:
         start = self._paper_start()
         capital = float(st["start_capital"])
         equity = ex.equity()
-        lo = _parse(st["last_opened"])
         ex_state = ex.to_state()
         marks = ex_state["marks"]
         pos = ex.positions()
@@ -352,13 +371,13 @@ class PaperRunner:
         day_start = _num(loop.to_state()["day_start"])
         bars_since = int((now.floor(BAR) - start) // BAR) + 1 if now >= start else 0
         processed = int(st["processed_bars"])
-        status = "stopped" if self._stopped else ("paused" if loop.paused else "running")
+        status = "stopped" if st.get("stopped") else ("paused" if loop.paused else "running")
         stale_since = _parse(st["stale_since"])
         return {
             "status": status,
             "paused": bool(loop.paused),
             "last_check": st["last_check"],
-            "next_check": _iso(lo + BAR if lo is not None else start),
+            "next_check": _iso(max(start, now.floor(BAR) + BAR)),
             "next_rebalance": _iso(now.normalize() + DAY),
             "paper_start": _iso(start),
             "day_n": max(1, (now.normalize() - start.normalize()).days + 1),
@@ -407,8 +426,9 @@ class PaperRunner:
                 minutes=STALE_ALERT_MINUTES):
             mins = int((now - stale_since).total_seconds() // 60)
             out.append({"kind": "stale",
-                        "text": f"Data stale for {mins} minutes: no new Coinbase candles, "
-                                "so no orders are placed."})
+                        "text": f"Data stale for {mins} minutes: no new Coinbase candles, so "
+                                "no new trades are placed. A loss-limit flatten or a "
+                                "requested flatten still executes."})
         days = self.loop.loss_limit_days
         if days and days[-1] == now.normalize():
             out.append({"kind": "loss_limit",

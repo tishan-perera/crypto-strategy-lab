@@ -93,20 +93,23 @@ def kinds(store):
 def test_paper_matches_replay_without_downtime(tmp_path, bars):
     clock = FakeClock(T0)
     runner, _, store = make_runner(tmp_path, bars, clock)
-    end_open = hm(97, 10, 15)
-    run_until(runner, clock, end_open)
-    end = end_open  # the last closed bar is end_open - 15m
+    end = hm(99, 1)  # crosses the 00:00 rebalances of days 98 and 99, which trade
+    run_until(runner, clock, end)  # bar `end` is opened; the last closed bar is end - 15m
+    assert not fills_at(runner, end)
     stored = {s: store.bars(s) for s in SYMS}
     steps = pd.date_range(P0, end, freq="15min", tz="UTC", inclusive="left")
     for s in SYMS:
         assert list(stored[s].index) == list(steps)
     res = replay(runner.loop.strategy, stored, no_funding(SYMS), PAPER_CAPITAL, P0, end,
                  targets=runner.loop.recorded_targets)
-    paper = [f for f in runner.exchange.fills if f.ts < end]
-    assert len(paper) > 0
+    paper = runner.exchange.fills
     assert paper == res.fills
-    assert sorted(runner.loop.recorded_targets) == [day(95), day(96), day(97)]
-    assert kinds(store).count("target") == 3  # one event per new daily target
+    stamps = {f.ts for f in paper}
+    assert len(stamps) >= 2 and len({t.normalize() for t in stamps}) >= 2
+    assert runner.loop.equity_close == res.equity.iloc[-1]
+    assert runner.exchange.positions() == res.contracts.iloc[-1].to_dict()
+    assert sorted(runner.loop.recorded_targets) == [day(d) for d in range(95, 100)]
+    assert kinds(store).count("target") == 5  # one event per new daily target
     assert kinds(store).count("fill") == len(runner.exchange.fills)
     assert "downtime" not in kinds(store)
 
@@ -137,7 +140,7 @@ def test_first_start_enters_at_next_bar(tmp_path, bars):
 
 
 def test_restart_mid_bar_no_double_fill(tmp_path, bars):
-    end = hm(95, 13)
+    end = hm(98, 1)  # contains the 10:15 entry and the day-98 00:00 rebalance
     ctrl_clock = FakeClock(T0)
     ctrl, _, _ = make_runner(tmp_path, bars, ctrl_clock, store_dir="ctrl")
     run_until(ctrl, ctrl_clock, end)
@@ -154,6 +157,8 @@ def test_restart_mid_bar_no_double_fill(tmp_path, bars):
     assert len(fills_at(b, P0)) == n_first  # no second fill at the 10:15 open
     run_until(b, clock, end)
     assert b.exchange.fills == ctrl.exchange.fills
+    assert len({f.ts for f in ctrl.exchange.fills}) >= 2
+    assert b.exchange.positions() == ctrl.exchange.positions()
     assert b.loop.equity_close == ctrl.loop.equity_close
     assert "downtime" not in kinds(store)
     stored = store.bars("BTCUSDT")
@@ -296,10 +301,24 @@ def test_stop_saves_and_exits_zero(tmp_path, bars):
     assert pd.Timestamp(st["last_closed"]) == P0
     assert store_holder["sent"] in st["applied_command_ids"]
     assert kinds(store)[-1] == "stop"
+    assert st["stopped"] is True
     snap = store.read_snapshot()
     assert snap["status"] == "stopped"
     assert any(n["kind"] == "stopped" for n in snap["needs_you"])
     assert store.pending_commands() == []
+    # durable: a restart (launchd or otherwise) stays stopped and writes nothing
+    n_events = len(store.events())
+    again, _, _ = make_runner(tmp_path, bars, clock, start=False)
+    assert again.start() == 0
+    assert again.run_forever() == 0 and again.run_once() == 0
+    assert len(store.events()) == n_events
+    assert store.load_state()["stopped"] is True
+    # a deliberate start by hand clears it
+    manual, _, _ = make_runner(tmp_path, bars, clock, start=False)
+    assert manual.start(clear_stop=True) is None
+    assert store.load_state()["stopped"] is False
+    assert kinds(store)[-1] == "start"
+    assert store.read_snapshot()["status"] == "running"
 
 
 def test_paused_survives_restart(tmp_path, bars):
@@ -346,6 +365,8 @@ def test_stale_data_places_no_orders_and_alerts_after_hour(tmp_path, bars):
     run_until(runner, clock, hm(D + 1, 0, 45))
     names = [n["kind"] for n in store.read_snapshot()["needs_you"]]
     assert "stale" in names  # STALE_ALERT_MINUTES of continuous staleness
+    text = [n["text"] for n in store.read_snapshot()["needs_you"] if n["kind"] == "stale"][0]
+    assert "flatten still executes" in text
     assert STALE_ALERT_MINUTES == 60
     client.outage_from = None  # data back: the pending rebalance goes through
     run_until(runner, clock, hm(D + 1, 1, 15))
@@ -421,3 +442,45 @@ def test_loss_limit_logged_and_flagged(tmp_path, bars):
     assert not any(runner.exchange.positions().values())  # flattened at the 10:30 open
     run_until(runner, clock, hm(95, 11))
     assert len([e for e in store.events() if e["kind"] == "loss_limit"]) == 1
+
+
+def test_events_logged_only_after_state_saved(tmp_path, bars):
+    clock = FakeClock(T0)
+    runner, _, store = make_runner(tmp_path, bars, clock)
+    real_save = store.save_state
+
+    def crash(d):
+        raise OSError("disk gone")
+
+    store.save_state = crash  # the save after the 10:15 open half fails
+    clock.set(P0 + SEC)
+    with pytest.raises(OSError):
+        runner.run_once()
+    assert "fill" not in kinds(store) and "target" not in kinds(store)
+    store.save_state = real_save
+    cid = store.enqueue_command("pause")
+    store.save_state = crash
+    with pytest.raises(OSError):
+        runner._apply_commands()
+    assert "command" not in kinds(store)
+    assert [c["id"] for c in store.pending_commands()] == [cid]  # not acked either
+
+
+def test_close_that_blocks_makes_the_open_late(tmp_path, bars):
+    clock = FakeClock(T0)
+    runner, _, store = make_runner(tmp_path, bars, clock)
+    run_until(runner, clock, P0)
+    orig = runner.feed.close_bar
+
+    def slow_close(t):  # an outage: retries take 3 minutes
+        clock.sleep(180)
+        orig(t)
+
+    runner.feed.close_bar = slow_close
+    clock.set(hm(95, 10, 30) + SEC)
+    assert runner.run_once() is None
+    st = store.load_state()
+    assert pd.Timestamp(st["last_closed"]) == P0
+    assert pd.Timestamp(st["last_opened"]) == P0  # 10:30's open was 3 minutes old: not used
+    assert not fills_at(runner, hm(95, 10, 30))
+    assert pd.Timestamp(store.read_snapshot()["next_check"]) == hm(95, 10, 45)
