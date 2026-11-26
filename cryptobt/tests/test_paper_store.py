@@ -87,6 +87,18 @@ def test_unknown_cmd_in_inbox_goes_bad(tmp_path):
     assert not bad1.exists() and not bad2.exists()
 
 
+def test_non_utf8_command_goes_bad_and_unblocks(tmp_path):
+    s = PaperStore(tmp_path)
+    inbox = tmp_path / "commands" / "inbox"
+    bad = inbox / "00000000000000000001-bad.json"
+    bad.write_bytes(b"\xff\xfe{")
+    cid = s.enqueue_command("stop")
+    got = s.pending_commands()
+    assert [c["id"] for c in got] == [cid]
+    assert not bad.exists()
+    assert (tmp_path / "commands" / "done" / (bad.name + ".bad")).read_bytes() == b"\xff\xfe{"
+
+
 def test_oserror_in_pending_propagates(tmp_path, monkeypatch):
     s = PaperStore(tmp_path)
     s.enqueue_command("pause")
@@ -94,7 +106,7 @@ def test_oserror_in_pending_propagates(tmp_path, monkeypatch):
     def boom(self, *a, **k):
         raise PermissionError("transient")
 
-    monkeypatch.setattr(Path, "read_text", boom)
+    monkeypatch.setattr(Path, "read_bytes", boom)
     with pytest.raises(PermissionError):
         s.pending_commands()
     monkeypatch.undo()

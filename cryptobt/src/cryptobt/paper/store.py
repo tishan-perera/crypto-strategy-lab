@@ -184,11 +184,11 @@ class PaperStore:
         out = []
         for f in sorted(p for p in self._inbox.iterdir() if p.suffix == ".json"):
             try:
-                text = f.read_text(encoding="utf-8")
+                raw = f.read_bytes()
             except FileNotFoundError:
                 continue  # acked or moved while we were listing
             try:
-                cmd = json.loads(text)
+                cmd = json.loads(raw.decode("utf-8"))  # UnicodeDecodeError is a ValueError
                 if not isinstance(cmd, dict) or cmd.get("cmd") not in COMMANDS or "id" not in cmd:
                     raise ValueError("not a command")
             except ValueError:  # includes JSONDecodeError
@@ -213,7 +213,11 @@ class PaperStore:
             tmp = self._key.with_name(f"{self._key.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
             try:
                 fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-                os.fchmod(fd, 0o600)
+                try:
+                    os.fchmod(fd, 0o600)
+                except BaseException:
+                    os.close(fd)
+                    raise
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
                     f.write(secrets.token_urlsafe(32))
                     f.flush()
