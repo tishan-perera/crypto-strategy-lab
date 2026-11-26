@@ -1,0 +1,598 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<title>Crypto Strategy Lab</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: navy top bar, left rail of views, paper canvas of white cards on an 8px grid. Summary first, detail on click. */
+:root{
+  --navy:#0B1F33; --teal:#14B8A6; --amber:#F59E0B; --paper:#F8FAFC;
+  --bg:var(--paper); --surface:#FFFFFF; --text:#0B1F33;
+  --text-2:rgba(11,31,51,.70); --text-3:rgba(11,31,51,.50);
+  --border:rgba(11,31,51,.12); --border-strong:rgba(11,31,51,.28);
+  --tint:rgba(11,31,51,.05); --tint-2:rgba(11,31,51,.10);
+  --teal-soft:rgba(20,184,166,.12); --amber-soft:rgba(245,158,11,.14);
+  --series-2:#0B1F33; --bar:#0B1F33; --bar-text:#F8FAFC;
+  --link:#0B1F33;
+  --font-sans:"Inter",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --font-mono:"JetBrains Mono",ui-monospace,"SF Mono",Menlo,monospace;
+  --radius:12px; --s:8px;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#0B1F33; --surface:#11283F; --text:#F8FAFC;
+  --text-2:rgba(248,250,252,.72); --text-3:rgba(248,250,252,.50);
+  --border:rgba(248,250,252,.12); --border-strong:rgba(248,250,252,.30);
+  --tint:rgba(248,250,252,.05); --tint-2:rgba(248,250,252,.10);
+  --teal-soft:rgba(20,184,166,.18); --amber-soft:rgba(245,158,11,.18);
+  --series-2:#F8FAFC; --bar:#07172A; --bar-text:#F8FAFC; --link:#14B8A6; color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#0B1F33; --surface:#11283F; --text:#F8FAFC;
+  --text-2:rgba(248,250,252,.72); --text-3:rgba(248,250,252,.50);
+  --border:rgba(248,250,252,.12); --border-strong:rgba(248,250,252,.30);
+  --tint:rgba(248,250,252,.05); --tint-2:rgba(248,250,252,.10);
+  --teal-soft:rgba(20,184,166,.18); --amber-soft:rgba(245,158,11,.18);
+  --series-2:#F8FAFC; --bar:#07172A; --bar-text:#F8FAFC; --link:#14B8A6; color-scheme:dark}
+
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--text);font:400 14px/1.5 var(--font-sans);-webkit-font-smoothing:antialiased}
+.mono,.num{font-family:var(--font-mono);font-variant-numeric:tabular-nums}
+h1,h2,h3{margin:0;text-wrap:balance}
+h1{font-size:22px;font-weight:600;letter-spacing:-.01em}
+h2{font-size:15px;font-weight:500}
+h3{font-size:13px;font-weight:500}
+p{margin:0}
+button{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--teal);outline-offset:2px;border-radius:6px}
+
+/* Top bar */
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);z-index:10;background:var(--bar)}
+.top{position:sticky;top:env(safe-area-inset-top,0px);z-index:5;background:var(--bar);color:var(--bar-text)}
+.top-in{display:flex;align-items:center;gap:16px;height:52px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.brand{display:flex;align-items:baseline;gap:10px;min-width:0}
+.brand b{font-weight:600;font-size:15px;white-space:nowrap}
+.brand span{font-family:var(--font-mono);font-size:12px;color:rgba(248,250,252,.6);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.top-r{margin-left:auto;display:flex;gap:8px;align-items:center}
+.mockflag{font-family:var(--font-mono);font-size:11px;padding:3px 8px;border:1px solid rgba(248,250,252,.3);border-radius:999px;color:rgba(248,250,252,.85);white-space:nowrap}
+.accent{height:2px;background:var(--teal);position:relative}
+.accent::after{content:"";position:absolute;right:0;top:0;height:2px;width:32px;background:var(--amber)}
+
+/* Shell */
+.shell{display:grid;grid-template-columns:224px minmax(0,1fr);min-height:calc(100vh - 54px)}
+.rail{border-right:1px solid var(--border);padding:24px 12px;display:flex;flex-direction:column;gap:24px;position:sticky;top:54px;height:calc(100vh - 54px);overflow:auto}
+.nav{display:flex;flex-direction:column;gap:2px}
+.nav a{display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:8px;color:var(--text-2);text-decoration:none;font-weight:500;white-space:nowrap}
+.nav a:hover{background:var(--tint)}
+.nav a[aria-current="page"]{background:var(--teal-soft);color:var(--text)}
+.nav a[aria-current="page"] .dot{background:var(--teal);border-color:var(--teal)}
+.nav .dot{width:8px;height:8px;border-radius:50%;border:1.5px solid var(--border-strong);flex:none}
+.nav .badge{margin-left:auto;font-family:var(--font-mono);font-size:11px;background:var(--amber);color:#0B1F33;border-radius:999px;padding:0 7px;line-height:18px}
+.guard{border:1px solid var(--border);border-radius:var(--radius);padding:12px;display:flex;flex-direction:column;gap:8px;background:var(--surface)}
+.guard h3{font-size:12px;color:var(--text-3);font-weight:500;letter-spacing:.04em;text-transform:uppercase}
+.gline{display:flex;justify-content:space-between;gap:8px;font-size:12px}
+.gline span:first-child{color:var(--text-2)}
+main{padding-block:24px 64px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));min-width:0}
+.wrap{max-width:1240px;margin:0 auto;display:flex;flex-direction:column;gap:24px}
+.head{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:flex-end;justify-content:space-between}
+.head p{color:var(--text-2);margin-top:4px;max-width:68ch}
+
+/* Cards and grids */
+.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:20px;min-width:0}
+.card-h{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px;flex-wrap:wrap}
+.card-h p{color:var(--text-3);font-size:12px}
+.grid{display:grid;gap:16px}
+.g-4{grid-template-columns:repeat(4,minmax(0,1fr))}
+.g-2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.g-main{grid-template-columns:minmax(0,1.6fr) minmax(0,1fr)}
+.card.attn{border-color:var(--amber);background:linear-gradient(var(--amber-soft),var(--amber-soft)),var(--surface)}
+
+.kpi{display:flex;flex-direction:column;gap:6px}
+.kpi .lab{font-size:12px;color:var(--text-2)}
+.kpi .val{font-family:var(--font-mono);font-variant-numeric:tabular-nums;font-size:26px;font-weight:500;letter-spacing:-.02em}
+.kpi .sub{font-size:12px;color:var(--text-3)}
+
+/* Chips */
+.chip{display:inline-flex;align-items:center;gap:6px;font-family:var(--font-mono);font-size:11px;font-weight:500;line-height:20px;padding:0 8px;border-radius:999px;border:1px solid var(--border);background:var(--tint);color:var(--text-2);white-space:nowrap}
+.chip::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.5}
+.chip.ok{background:var(--teal-soft);border-color:rgba(20,184,166,.55);color:var(--text)}
+.chip.ok::before{background:var(--teal);opacity:1}
+.chip.you{background:var(--amber-soft);border-color:var(--amber);color:var(--text)}
+.chip.you::before{background:var(--amber);opacity:1}
+.chip.off{text-decoration:line-through;text-decoration-color:var(--text-3)}
+.chip.lock::before{content:"";width:7px;height:7px;border-radius:2px;opacity:.6}
+
+/* Buttons */
+.btn{display:inline-flex;align-items:center;gap:8px;border:1px solid var(--border-strong);background:var(--surface);border-radius:8px;padding:6px 12px;font-weight:500;font-size:13px;cursor:pointer;white-space:nowrap}
+.btn:hover{background:var(--tint)}
+.btn.primary{background:var(--navy);border-color:var(--navy);color:#F8FAFC}
+:root[data-theme="dark"] .btn.primary{background:var(--teal);border-color:var(--teal);color:#0B1F33}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .btn.primary{background:var(--teal);border-color:var(--teal);color:#0B1F33}}
+.btn.approve{background:var(--amber);border-color:var(--amber);color:#0B1F33}
+.btn[disabled]{opacity:.45;cursor:not-allowed}
+.seg{display:inline-flex;border:1px solid var(--border);border-radius:8px;padding:2px;gap:2px;background:var(--tint)}
+.seg button{border:0;background:transparent;padding:4px 10px;border-radius:6px;font-size:12px;font-weight:500;color:var(--text-2);cursor:pointer}
+.seg button[aria-pressed="true"]{background:var(--surface);color:var(--text);box-shadow:0 0 0 1px var(--border)}
+
+/* Pipeline stepper */
+.pipe{display:grid;grid-template-columns:repeat(8,minmax(96px,1fr));gap:0;overflow-x:auto;padding-bottom:4px}
+.step{display:flex;flex-direction:column;gap:8px;position:relative;padding-right:8px}
+.step .row{display:flex;align-items:center}
+.node{width:22px;height:22px;border-radius:50%;border:2px solid var(--border-strong);background:var(--surface);flex:none;display:grid;place-items:center;font-size:12px;color:#0B1F33}
+.line{height:2px;flex:1;background:var(--border)}
+.step.done .node{background:var(--teal);border-color:var(--teal)}
+.step.done .line{background:var(--teal)}
+.step.you .node{background:var(--amber);border-color:var(--amber)}
+.step .t{font-weight:500;font-size:13px;line-height:1.3}
+.step .d{font-size:12px;color:var(--text-3);font-family:var(--font-mono)}
+.step:last-child .line{display:none}
+
+/* Queue */
+.q{display:flex;flex-direction:column}
+.qi{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:12px;align-items:start;padding:12px 0;border-top:1px solid var(--border)}
+.qi:first-child{border-top:0;padding-top:0}
+.qi .mark{width:10px;height:10px;border-radius:50%;background:var(--amber);margin-top:5px}
+.qi.done .mark{background:var(--teal)}
+.qi .why{font-size:12px;color:var(--text-2);margin-top:2px}
+.qi.done .ttl{text-decoration:line-through;color:var(--text-3)}
+
+/* Tables */
+.tbl-wrap{overflow-x:auto;margin:0 -20px;padding:0 20px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{font-weight:500;font-size:12px;color:var(--text-3);text-align:left;padding:8px 10px;border-bottom:1px solid var(--border);white-space:nowrap}
+td{padding:10px;border-bottom:1px solid var(--border);vertical-align:middle;white-space:nowrap}
+tr:last-child td{border-bottom:0}
+th.r,td.r{text-align:right}
+td.num{font-family:var(--font-mono);font-variant-numeric:tabular-nums}
+tbody tr.click{cursor:pointer}
+tbody tr.click:hover td{background:var(--tint)}
+tbody tr.sel td{background:var(--teal-soft)}
+tr.ref td{color:var(--text-2)}
+.sname b{font-weight:500}
+.sname span{display:block;font-size:12px;color:var(--text-3)}
+.idc{font-family:var(--font-mono);font-size:12px;color:var(--text-3)}
+
+/* Charts */
+svg{display:block;width:100%;height:auto;overflow:visible}
+.ax{font:400 10px var(--font-mono);fill:var(--text-3)}
+.lbl{font:500 11px var(--font-sans);fill:var(--text)}
+.legend{display:flex;gap:16px;flex-wrap:wrap;font-size:12px;color:var(--text-2)}
+.legend i{display:inline-block;width:14px;height:2px;vertical-align:middle;margin-right:6px;background:var(--teal)}
+.legend i.n{background:var(--series-2)}
+.legend i.d{background:none;border-top:2px dashed var(--text-3);height:0}
+
+/* Checklist */
+.checks{display:flex;flex-direction:column;gap:0}
+.ck{display:grid;grid-template-columns:20px minmax(0,1fr) auto;gap:10px;padding:10px 0;border-top:1px solid var(--border);align-items:start}
+.ck:first-child{border-top:0}
+.ck .ic{width:16px;height:16px;border-radius:50%;margin-top:2px;border:1.5px solid var(--border-strong)}
+.ck.pass .ic{background:var(--teal);border-color:var(--teal)}
+.ck.you .ic{background:var(--amber);border-color:var(--amber)}
+.ck.fail .ic{background:var(--tint-2);border-color:var(--text-3);position:relative}
+.ck.fail .ic::after{content:"";position:absolute;left:3px;right:3px;top:6px;height:1.5px;background:var(--text-2)}
+.ck.lock .ic{border-style:dashed}
+.ck .x{font-size:12px;color:var(--text-2);margin-top:2px}
+
+/* Verdict matrix */
+.mx td.c{text-align:center}
+.cell{display:inline-grid;place-items:center;width:26px;height:26px;border-radius:8px;font-family:var(--font-mono);font-size:11px}
+.cell.p{background:var(--teal-soft);box-shadow:inset 0 0 0 1px rgba(20,184,166,.55)}
+.cell.f{background:var(--tint-2);color:var(--text-2)}
+.cell.l{border:1px dashed var(--border-strong);color:var(--text-3)}
+.cell.w{background:var(--amber-soft);box-shadow:inset 0 0 0 1px var(--amber)}
+
+/* Data coverage */
+.cov{display:grid;grid-template-columns:56px minmax(0,1fr);gap:6px 10px;align-items:center}
+.cov .sym{font-family:var(--font-mono);font-size:12px;color:var(--text-2)}
+.cells{display:grid;grid-template-columns:repeat(70,minmax(0,1fr));gap:2px}
+.cells i{display:block;height:18px;border-radius:2px;background:var(--teal)}
+.cells i.st{background:var(--teal);opacity:.45}
+.cells i.na{background:var(--tint)}
+.cells i.ho{background:repeating-linear-gradient(135deg,var(--teal) 0 2px,transparent 2px 4px);opacity:.55}
+.covx{display:grid;grid-template-columns:repeat(70,minmax(0,1fr));gap:2px;margin-top:4px}
+.covx span{font:400 10px var(--font-mono);color:var(--text-3);white-space:nowrap}
+.keys{display:flex;gap:16px;flex-wrap:wrap;font-size:12px;color:var(--text-2);margin-top:12px}
+.keys i{display:inline-block;width:12px;height:12px;border-radius:2px;vertical-align:-2px;margin-right:6px}
+
+.kv{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 16px}
+.kv>div{padding:10px 0;border-top:1px solid var(--border);display:contents}
+.kv dt,.kv dd{padding:10px 0;border-top:1px solid var(--border);margin:0}
+.kv dt:first-of-type,.kv dd:first-of-type{border-top:0}
+.kv dt{color:var(--text-2)}
+.kv dt small{display:block;font-size:12px;color:var(--text-3)}
+.kv dd{text-align:right;font-family:var(--font-mono);font-variant-numeric:tabular-nums;display:flex;gap:8px;align-items:center;justify-content:flex-end;flex-wrap:wrap}
+
+.feed{display:flex;flex-direction:column}
+.fe{display:grid;grid-template-columns:52px minmax(0,1fr);gap:12px;padding:8px 0;border-top:1px solid var(--border);font-size:13px}
+.fe:first-child{border-top:0}
+.fe time{font-family:var(--font-mono);font-size:12px;color:var(--text-3)}
+.fe .who{font-family:var(--font-mono);font-size:12px;color:var(--text-2)}
+
+.note{font-size:12px;color:var(--text-3)}
+.sealed{border:1px dashed var(--border-strong);border-radius:var(--radius);padding:20px;display:flex;flex-direction:column;gap:12px;background:var(--tint)}
+.confirm{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.confirm input{font:500 13px var(--font-mono);padding:6px 10px;border-radius:8px;border:1px solid var(--border-strong);background:var(--surface);color:var(--text);min-width:0;width:200px;max-width:100%}
+
+.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(24px + env(safe-area-inset-bottom,0px));background:var(--navy);color:#F8FAFC;padding:10px 16px;border-radius:10px;font-size:13px;box-shadow:0 0 0 1px rgba(248,250,252,.15);z-index:20;max-width:calc(100vw - 32px)}
+.toast b{color:var(--teal);font-weight:500}
+
+@media (max-width:1080px){.g-4{grid-template-columns:repeat(2,minmax(0,1fr))}.g-main{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:860px){
+  .shell{grid-template-columns:minmax(0,1fr)}
+  .rail{position:static;height:auto;border-right:0;border-bottom:1px solid var(--border);padding:8px 0;overflow:visible}
+  .nav{flex-direction:row;overflow-x:auto;padding:0 max(16px,env(safe-area-inset-left,0px))}
+  .guard{display:none}
+  .g-2{grid-template-columns:minmax(0,1fr)}
+  .brand span{display:none}
+}
+@media (max-width:520px){.g-4{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.kpi .val{font-size:22px}.card{padding:16px}.tbl-wrap{margin:0 -16px;padding:0 16px}}
+@media (prefers-reduced-motion:no-preference){.nav a,.btn,.seg button{transition:background .15s}}
+</style>
+
+<header class="top">
+  <div class="top-in">
+    <div class="brand"><b>Crypto Strategy Lab</b><span>cryptobt · stage 1 research harness</span></div>
+    <div class="top-r"><span class="mockflag">MOCK · synthetic data</span></div>
+  </div>
+  <div class="accent"></div>
+</header>
+
+<div class="shell">
+  <aside class="rail">
+    <nav class="nav" id="nav" aria-label="Views"></nav>
+    <div class="guard" id="guard"></div>
+  </aside>
+  <main><div class="wrap" id="view"></div></main>
+</div>
+<div class="toast" id="toast" hidden></div>
+
+<script>
+/* ---------- Synthetic data (mock only: none of these numbers are results) ---------- */
+function rng(s){return function(){s|=0;s=s+0x6D2B79F5|0;let t=Math.imul(s^s>>>15,1|s);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+function gen(p){const r=rng(p.seed);const g=()=>{let u=r()||1e-9,v=r();return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v)};const out=[];for(let w=0;w<209;w++){const k=w>=156?'val':w>=100?'rec':w>=48?'bear':'bull';out.push(p.mu[k]+p.sd*g())}return out}
+function equity(rs){let e=1;return rs.map(x=>e*=1+x)}
+function stats(rs){const n=rs.length,mean=rs.reduce((a,b)=>a+b,0)/n,sd=Math.sqrt(rs.reduce((a,b)=>a+(b-mean)**2,0)/(n-1));let e=1,pk=1,dd=0;for(const x of rs){e*=1+x;pk=Math.max(pk,e);dd=Math.max(dd,1-e/pk)}return{sh:mean/sd*Math.sqrt(52),tot:e-1,dd}}
+function ddSeries(eq){let pk=eq[0];return eq.map(v=>{pk=Math.max(pk,v);return v/pk-1})}
+const REG=[["Bull",0,48],["Bear",48,100],["Recovery",100,209]];
+const VAL0=156;
+
+const STRATS=[
+ {id:'S1',name:'HP trend',full:'One-sided Hodrick–Prescott trend',coins:'BTC · ETH',freq:'1h',seed:12,sd:.02,mu:{bull:.005,bear:.003,rec:.002,val:.0012},variants:9,turnover:38,dll:4,stress:'holds'},
+ {id:'S2',name:'kNN direction',full:'k-nearest neighbours on return features',coins:'BTC · ETH',freq:'15m',seed:22,sd:.02,mu:{bull:.003,bear:.002,rec:.001,val:-.005},variants:14,turnover:142,dll:9,stress:'fails',ml:true},
+ {id:'S3',name:'NN quantile',full:'Small network, outer quantile buckets only',coins:'BTC · ETH',freq:'15m',seed:33,sd:.024,mu:{bull:.002,bear:-.004,rec:0,val:-.008},variants:11,turnover:228,dll:17,stress:'fails',ml:true},
+ {id:'S4',name:'ETH/BTC pairs',full:'Mean reversion on the ETH/BTC spread',coins:'ETH/BTC',freq:'1h',seed:45,sd:.017,mu:{bull:.002,bear:.003,rec:.002,val:.0012},variants:8,turnover:64,dll:2,stress:'fragile'},
+ {id:'S5',name:'Funding fade',full:'Lean against extreme funding rates',coins:'BTC · ETH · SOL · XRP',freq:'8h',seed:45,sd:.02,mu:{bull:.002,bear:.005,rec:.002,val:.002},variants:5,turnover:22,dll:3,stress:'holds'}
+];
+const BASE=[
+ {id:'B1',name:'BTC buy & hold',full:'Baseline',seed:67,sd:.085,mu:{bull:.025,bear:-.018,rec:.012,val:.01},ref:true},
+ {id:'B2',name:'BTC MA trend',full:'Baseline',seed:77,sd:.045,mu:{bull:.012,bear:.001,rec:.004,val:.005},ref:true}
+];
+for(const s of [...STRATS,...BASE]){
+  s.r=gen(s); s.eq=equity(s.r); s.dev=stats(s.r.slice(0,VAL0)); s.val=stats(s.r.slice(VAL0)); s.all=stats(s.r);
+  s.regimes=REG.map(([n,a,b])=>({n,tot:stats(s.r.slice(a,b)).tot}));
+  if(!s.ref){ s.gate = s.val.tot>0 && s.all.dd<=0.20; s.status = s.gate?'Passed gate':'Killed'; s.why = s.gate?'Profitable on 2024 after costs, drawdown under 20%': (s.val.tot<=0?'Unprofitable on 2024 after costs':'Drawdown above 20%'); }
+}
+
+const STATE={view:'overview',sel:'S1',range:'all',feesOk:false,futuresOk:false,frozen:false,holdout:'sealed',stress:'1x'};
+try{const v=localStorage.getItem('csl-view');if(v)STATE.view=v}catch(e){}
+
+const VIEWS=[
+ ['overview','Overview'],['strategies','Strategies'],['verdict','Verdict'],['runs','Runs & agents'],['data','Data'],['risk','Costs & risk'],['readiness','Go-live readiness']
+];
+const pct=(x,d=1)=>(x>=0?'+':'−')+Math.abs(x*100).toFixed(d)+'%';
+const pctU=(x,d=1)=>(x*100).toFixed(d)+'%';
+const f2=x=>(x<0?'−':'')+Math.abs(x).toFixed(2);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function needsYou(){const a=[];if(!STATE.feesOk)a.push('fees');if(!STATE.futuresOk)a.push('futures');if(STATE.feesOk&&!STATE.frozen)a.push('freeze');else if(!STATE.frozen)a.push('freeze');if(STATE.frozen&&STATE.holdout==='sealed')a.push('holdout');return a}
+function chip(s){if(s==='Passed gate')return '<span class="chip ok">Passed gate</span>';if(s==='Killed')return '<span class="chip off">Killed</span>';if(s==='Frozen')return '<span class="chip ok">Frozen</span>';return '<span class="chip">'+esc(s)+'</span>'}
+function stressChip(s){return s==='holds'?'<span class="chip ok">holds at 2×</span>':s==='fragile'?'<span class="chip">fragile at 2×</span>':'<span class="chip off">fails at 2×</span>'}
+
+/* ---------- Charts ---------- */
+function spark(eq,w=96,h=28){const mn=Math.min(...eq),mx=Math.max(...eq),sx=i=>i/(eq.length-1)*w,sy=v=>h-2-(v-mn)/(mx-mn||1)*(h-4);const d=eq.map((v,i)=>(i?'L':'M')+sx(i).toFixed(1)+' '+sy(v).toFixed(1)).join('');const lx=sx(eq.length-1),ly=sy(eq[eq.length-1]);return `<svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" style="width:${w}px" aria-hidden="true"><line x1="${sx(VAL0)}" x2="${sx(VAL0)}" y1="0" y2="${h}" stroke="var(--border)"/><path d="${d}" fill="none" stroke="var(--teal)" stroke-width="1.5"/><circle cx="${lx}" cy="${ly}" r="2.5" fill="var(--teal)"/></svg>`}
+function ticksFor(mn,mx,n=4){const step=(mx-mn)/n;const p=Math.pow(10,Math.floor(Math.log10(step)));const nice=[1,2,2.5,5,10].map(m=>m*p).find(m=>m>=step);const t=[];for(let v=Math.ceil(mn/nice)*nice;v<=mx+1e-9;v+=nice)t.push(+v.toFixed(6));return t}
+function lineChart({series,from=0,to=208,h=240,fmt=v=>v.toFixed(2),area=false,yZero=false}){
+  const W=680,L=44,R=88,T=12,B=26,iw=W-L-R,ih=h-T-B;
+  const sl=series.map(s=>({...s,d:s.data.slice(from,to+1)}));
+  let mn=Math.min(...sl.flatMap(s=>s.d)),mx=Math.max(...sl.flatMap(s=>s.d));if(yZero)mx=Math.max(mx,0);const pad=(mx-mn)*.08||.01;mn-=pad;mx+=yZero?0:pad;
+  const n=to-from,sx=i=>L+i/n*iw,sy=v=>T+ih-(v-mn)/(mx-mn)*ih;
+  const tk=ticksFor(mn,mx);
+  let g=tk.map(v=>`<line x1="${L}" x2="${L+iw}" y1="${sy(v)}" y2="${sy(v)}" stroke="var(--border)"/><text class="ax" x="${L-8}" y="${sy(v)+3}" text-anchor="end">${fmt(v)}</text>`).join('');
+  const yrs=[[0,'2021'],[52,'2022'],[104,'2023'],[156,'2024'],[208,'2025']];
+  g+=yrs.filter(([w])=>w>=from&&w<=to).map(([w,y])=>`<text class="ax" x="${sx(w-from)}" y="${h-6}" text-anchor="middle">${y}</text>`).join('');
+  if(VAL0>from&&VAL0<to){const x=sx(VAL0-from);g+=`<rect x="${x}" y="${T}" width="${L+iw-x}" height="${ih}" fill="var(--tint)"/><line x1="${x}" x2="${x}" y1="${T}" y2="${T+ih}" stroke="var(--border-strong)" stroke-dasharray="3 3"/><text class="ax" x="${x+6}" y="${T+12}">validation 2024</text><text class="ax" x="${x-6}" y="${T+12}" text-anchor="end">development</text>`}
+  const ends=[];
+  const paths=sl.map(s=>{const d=s.d.map((v,i)=>(i?'L':'M')+sx(i).toFixed(1)+' '+sy(v).toFixed(1)).join('');let out='';
+    if(area){out+=`<path d="${d}L${sx(n)} ${sy(0)}L${sx(0)} ${sy(0)}Z" fill="var(--teal-soft)"/>`}
+    out+=`<path d="${d}" fill="none" stroke="${s.color}" stroke-width="${s.w||1.75}" ${s.dash?'stroke-dasharray="4 4"':''}/>`;
+    const ly=sy(s.d[n]);ends.push({y:ly,s});out+=`<circle cx="${sx(n)}" cy="${ly}" r="3" fill="${s.color}"/>`;return out}).join('');
+  ends.sort((a,b)=>a.y-b.y);for(let i=1;i<ends.length;i++)if(ends[i].y-ends[i-1].y<14)ends[i].y=ends[i-1].y+14;
+  const labs=ends.map(e=>`<text class="lbl" x="${L+iw+8}" y="${e.y+4}">${esc(e.s.label)}</text>`).join('');
+  return `<svg viewBox="0 0 ${W} ${h}" role="img" aria-label="${esc(series.map(s=>s.label).join(' vs '))}">${g}${paths}${labs}</svg>`;
+}
+function barPairs(rows){ /* rows: [{label,a,b}] Sharpe at 1x and 2x */
+  const W=680,L=110,R=56,rowH=34,T=8,h=T+rows.length*rowH+24,iw=W-L-R;
+  const mn=Math.min(-2.5,...rows.map(r=>Math.min(r.a,r.b))),mx=Math.max(2,...rows.map(r=>Math.max(r.a,r.b)));
+  const sx=v=>L+(v-mn)/(mx-mn)*iw;
+  let g=ticksFor(mn,mx,5).map(v=>`<line x1="${sx(v)}" x2="${sx(v)}" y1="${T}" y2="${h-22}" stroke="var(--border)" ${v===0?'stroke-width="1.5" stroke="var(--border-strong)"':''}/><text class="ax" x="${sx(v)}" y="${h-6}" text-anchor="middle">${v.toFixed(1)}</text>`).join('');
+  rows.forEach((r,i)=>{const y=T+i*rowH;const z=sx(0);
+    g+=`<text class="lbl" x="${L-10}" y="${y+18}" text-anchor="end">${esc(r.label)}</text>`;
+    g+=`<rect x="${Math.min(z,sx(r.a))}" y="${y+4}" width="${Math.abs(sx(r.a)-z)}" height="11" rx="2" fill="var(--teal)"/>`;
+    g+=`<rect x="${Math.min(z,sx(r.b))}" y="${y+17}" width="${Math.abs(sx(r.b)-z)}" height="11" rx="2" fill="var(--series-2)"/>`;
+    g+=`<text class="ax" x="${Math.max(sx(r.a),z)+6}" y="${y+13}">${f2(r.a)}</text><text class="ax" x="${Math.max(sx(r.b),z)+6}" y="${y+26}">${f2(r.b)}</text>`});
+  return `<svg viewBox="0 0 ${W} ${h}" role="img" aria-label="Validation Sharpe at 1x and 2x costs">${g}</svg>`;
+}
+
+/* ---------- Views ---------- */
+function vOverview(){
+  const alive=STRATS.filter(s=>s.gate).length;
+  const steps=[
+    ['Data','2021-01 → 2026-10','done'],['Development','2021–2023','done'],['Validation gate','2024 · '+alive+' of 5 pass','done'],
+    ['Freeze',STATE.frozen?'locked':'needs your approval',STATE.frozen?'done':'you'],
+    ['Holdout','opened once',STATE.holdout==='open'?'done':(STATE.frozen?'you':'')],['Combination','Kakushadze–Yu',''],['Stage 3 replay','$500, whole contracts',''],['Paper trading','Coinbase','']];
+  const q=queueItems();
+  return `
+  <div class="head"><div><h1>Overview</h1><p>Where the research stands, what is waiting on you, and whether the guardrails are holding.</p></div>
+    <span class="chip ${STATE.frozen?'ok':'you'}">${STATE.frozen?'Frozen · holdout ready':'Validation done · awaiting freeze'}</span></div>
+
+  <section class="card"><div class="card-h"><h2>Pipeline</h2><p>The holdout opens once, for every strategy together, after the freeze</p></div>
+    <div class="pipe">${steps.map(([t,d,c])=>`<div class="step ${c}"><div class="row"><span class="node">${c==='done'?'✓':''}</span><span class="line"></span></div><div class="t">${t}</div><div class="d">${d}</div></div>`).join('')}</div>
+  </section>
+
+  <div class="grid g-main">
+    <section class="card attn"><div class="card-h"><h2>Needs you</h2><p>${q.filter(x=>!x.done).length} open</p></div>
+      <div class="q">${q.map(x=>`<div class="qi ${x.done?'done':''}"><span class="mark"></span><div><div class="ttl">${x.t}</div><div class="why">${x.why}</div></div>${x.done?'<span class="chip ok">done</span>':`<a class="btn" href="#${x.go}">Review</a>`}</div>`).join('')}</div>
+    </section>
+    <section class="card"><div class="card-h"><h2>Recent activity</h2><a class="btn" href="#runs">All runs</a></div>
+      <div class="feed">${RUNS.slice(0,5).map(r=>`<div class="fe"><time>${r.at.slice(11)}</time><div><div>${esc(r.what)}</div><div class="who">${r.id} · ${r.agent} · ${r.dur}</div></div></div>`).join('')}</div>
+    </section>
+  </div>
+
+  <div class="grid g-4">
+    <div class="card kpi"><span class="lab">Strategies still alive</span><span class="val">${alive} / 5</span><span class="sub">${5-alive} killed at the validation gate</span></div>
+    <div class="card kpi"><span class="lab">Variants logged</span><span class="val">${STRATS.reduce((a,s)=>a+s.variants,0)}</span><span class="sub">all count toward deflated Sharpe</span></div>
+    <div class="card kpi"><span class="lab">Data through</span><span class="val">2026-10</span><span class="sub">latest complete month · 4 symbols</span></div>
+    <div class="card kpi"><span class="lab">Look-ahead tests</span><span class="val">14 / 14</span><span class="sub">results unchanged when future bars change</span></div>
+  </div>
+
+  <section class="card"><div class="card-h"><h2>Scoreboard</h2><p>Development and validation only. Holdout numbers appear after the one opening.</p></div>
+    ${scoreTable(false)}
+  </section>`;
+}
+function queueItems(){return [
+  {t:'Replace placeholder fees with the Coinbase US futures schedule',why:'Taker 6.0 bps, maker 2.0 bps are placeholders. The freeze refuses to run until they are replaced.',go:'risk',done:STATE.feesOk},
+  {t:'Confirm Futures is enabled on your Coinbase account',why:'Needed before paper trading. Only you can check this.',go:'readiness',done:STATE.futuresOk},
+  {t:'Approve the freeze',why:'Locks code, parameters, sizing and combination weights for '+STRATS.filter(s=>s.gate).length+' surviving strategies.',go:'verdict',done:STATE.frozen},
+  {t:'Open the holdout (once)',why:'2025-01 to latest. Verdicts are final. A re-run is allowed only after a logged bug fix.',go:'verdict',done:STATE.holdout==='open'}
+]}
+function scoreTable(full){
+  const rows=[...STRATS,...BASE].map(s=>`<tr class="${s.ref?'ref':'click'} ${!s.ref&&s.id===STATE.sel&&full?'sel':''}" ${s.ref?'':`data-sel="${s.id}" tabindex="0"`}>
+    <td><span class="idc">${s.id}</span></td>
+    <td class="sname"><b>${esc(s.name)}</b><span>${esc(s.ref?'Baseline':s.coins+' · '+s.freq)}</span></td>
+    <td>${s.ref?'<span class="chip">reference</span>':chip(s.status)}</td>
+    <td class="r num">${f2(s.dev.sh)}</td><td class="r num">${f2(s.val.sh)}</td><td class="r num">${pct(s.val.tot)}</td><td class="r num">${pctU(s.all.dd)}</td>
+    ${full?`<td class="r num">${s.ref?'—':s.turnover+'×'}</td><td class="r num">${s.ref?'—':s.variants}</td>`:''}
+    <td>${spark(s.eq)}</td></tr>`).join('');
+  return `<div class="tbl-wrap"><table><thead><tr><th></th><th>Strategy</th><th>Status</th><th class="r">Sharpe dev</th><th class="r">Sharpe 2024</th><th class="r">Return 2024</th><th class="r">Worst DD</th>${full?'<th class="r">Turnover / yr</th><th class="r">Variants</th>':''}<th>2021 → 2024</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+function vStrategies(){
+  const s=STRATS.find(x=>x.id===STATE.sel), b=BASE[0], m=BASE[1];
+  const rg={all:[0,208],dev:[0,155],val:[156,208]}[STATE.range];
+  const norm=(eq)=>{const a=eq[rg[0]];return eq.map(v=>v/a)};
+  const crit=[
+    ['pass', 'Worst drawdown ≤ 20%', pctU(s.all.dd)+' across development + validation (provisional until holdout)', s.all.dd<=.2],
+    ['reg', 'Profitable in ≥ 2 of 3 regimes', s.regimes.map(r=>r.n+' '+pct(r.tot,0)).join(' · '), s.regimes.filter(r=>r.tot>0).length>=2],
+    ['str', 'Survives 2× costs', s.stress==='holds'?'Still profitable at 2× fees and slippage':s.stress==='fragile'?'Profitable at 1×, not at 2×. Reported as fragile, does not go to stage 3':'Loses money at 2× costs', s.stress==='holds'],
+    ['var', 'Search accounted for', s.variants+' variants logged · deflated Sharpe reported', true],
+  ];
+  return `
+  <div class="head"><div><h1>Strategies</h1><p>Select a strategy to see its equity curve, drawdown and pass-bar checklist.</p></div></div>
+  <section class="card">${scoreTable(true)}</section>
+  <div class="grid g-main">
+    <section class="card">
+      <div class="card-h"><div><h2>${s.id} · ${esc(s.name)}</h2><p>${esc(s.full)} · ${s.coins} · ${s.freq} bars${s.ml?' · monthly walk-forward retrain':''}</p></div>
+        <div class="seg" role="group" aria-label="Period">${[['all','Dev + 2024'],['dev','Development'],['val','2024']].map(([k,l])=>`<button data-range="${k}" aria-pressed="${STATE.range===k}">${l}</button>`).join('')}</div></div>
+      ${lineChart({series:[{data:norm(s.eq),color:'var(--teal)',label:s.name,w:2},{data:norm(b.eq),color:'var(--text-3)',label:'BTC hold',dash:true,w:1.25},{data:norm(m.eq),color:'var(--series-2)',label:'MA trend',w:1.25}],from:rg[0],to:rg[1],fmt:v=>v.toFixed(1)+'×'})}
+      <div style="height:8px"></div>
+      <h3 style="margin-bottom:4px">Drawdown</h3>
+      ${lineChart({series:[{data:ddSeries(s.eq),color:'var(--teal)',label:'',w:1.25}],from:rg[0],to:rg[1],h:120,fmt:v=>(v*100).toFixed(0)+'%',area:true,yZero:true})}
+    </section>
+    <section class="card">
+      <div class="card-h"><h2>Pass bar</h2>${chip(s.status)}</div>
+      <div class="checks">
+        <div class="ck ${s.gate?'pass':'fail'}"><span class="ic"></span><div><div>Validation gate</div><div class="x">${esc(s.why)}</div></div><span class="num">${pct(s.val.tot)}</span></div>
+        <div class="ck lock"><span class="ic"></span><div><div>Profitable after costs on holdout</div><div class="x">Sealed until the freeze</div></div><span class="chip">sealed</span></div>
+        <div class="ck lock"><span class="ic"></span><div><div>Beats BTC hold and MA trend on Sharpe</div><div class="x">Sealed until the freeze</div></div><span class="chip">sealed</span></div>
+        ${crit.map(([k,t,x,ok])=>`<div class="ck ${ok?'pass':'fail'}"><span class="ic"></span><div><div>${t}</div><div class="x">${esc(x)}</div></div></div>`).join('')}
+      </div>
+      <div style="height:16px"></div>
+      <h3 style="margin-bottom:8px">Variant log</h3>
+      <div class="tbl-wrap"><table><thead><tr><th>#</th><th>Change</th><th class="r">Dev Sharpe</th></tr></thead><tbody>
+      ${variantRows(s).map(v=>`<tr><td class="idc">v${v.n}</td><td>${esc(v.c)}</td><td class="r num">${f2(v.sh)}</td></tr>`).join('')}
+      </tbody></table></div>
+      <p class="note" style="margin-top:8px">Showing 4 of ${s.variants}. Chosen variant marked in the real log.</p>
+    </section>
+  </div>`;
+}
+function variantRows(s){const r=rng(s.seed+5);const ch={S1:['λ = 1,600 on 1h','λ = 14,400 on 1h','slope vs deviation signal','λ = 129,600 on 1D'],S2:['k = 15, 8 lag features','k = 25','add volatility features','k = 50, 16 lags'],S3:['2×32 hidden, 5 buckets','3×64 hidden','10 buckets, trade top/bottom','dropout 0.2'],S4:['entry 2.0σ / exit 0.5σ','entry 2.5σ','90-day hedge ratio','add SOL/BTC as secondary'],S5:['fade above 95th pct funding','99th pct','hold 3 settlements','hold 6 settlements']}[s.id];return ch.map((c,i)=>({n:i+1,c,sh:s.dev.sh+(r()-.6)*.8}))}
+
+function vVerdict(){
+  const cols=['Gate 2024','Holdout profit','Beats baselines','DD ≤ 20%','No lucky month','2 of 3 regimes','2× costs','Variants'];
+  const row=s=>{const c=[s.gate?'p':'f','l','l',s.all.dd<=.2?'p':'f','l',s.regimes.filter(r=>r.tot>0).length>=2?'p':'f',s.stress==='holds'?'p':s.stress==='fragile'?'w':'f','p'];
+    const sym={p:'✓',f:'–',l:'·',w:'!'};return `<tr><td><span class="idc">${s.id}</span> ${esc(s.name)}</td>${c.map(k=>`<td class="c"><span class="cell ${k}" title="${{p:'passes',f:'fails',l:'sealed until holdout',w:'fragile'}[k]}">${sym[k]}</span></td>`).join('')}<td>${chip(STATE.frozen&&s.gate?'Frozen':s.status)}</td></tr>`};
+  const ready=STATE.feesOk;
+  return `
+  <div class="head"><div><h1>Verdict</h1><p>Every pass-bar test for every strategy. Holdout columns stay sealed until you approve the freeze and open the holdout once.</p></div></div>
+  <section class="card"><div class="card-h"><h2>Pass-bar matrix</h2><div class="legend"><span><span class="cell p" style="width:16px;height:16px;vertical-align:-3px"></span> passes</span><span><span class="cell f" style="width:16px;height:16px;vertical-align:-3px"></span> fails</span><span><span class="cell l" style="width:16px;height:16px;vertical-align:-3px"></span> sealed</span></div></div>
+    <div class="tbl-wrap"><table class="mx"><thead><tr><th>Strategy</th>${cols.map(c=>`<th style="text-align:center">${c}</th>`).join('')}<th>Status</th></tr></thead><tbody>
+    ${STRATS.map(row).join('')}<tr><td><span class="idc">C1</span> Combination</td><td class="c" colspan="8"><span class="note">Weights fit on dev + validation from the ${STRATS.filter(s=>s.gate).length} survivors · judged on the same holdout</span></td><td><span class="chip">pending</span></td></tr>
+    </tbody></table></div>
+  </section>
+  <div class="grid g-2">
+    <section class="card ${!STATE.frozen?'attn':''}"><div class="card-h"><h2>Freeze checklist</h2>${STATE.frozen?'<span class="chip ok">frozen</span>':'<span class="chip you">needs your approval</span>'}</div>
+      <div class="checks">
+        <div class="ck pass"><span class="ic"></span><div><div>Parameters chosen on development, confirmed on 2024</div></div></div>
+        <div class="ck pass"><span class="ic"></span><div><div>Every variant logged</div><div class="x">${STRATS.reduce((a,s)=>a+s.variants,0)} variants across 5 strategies</div></div></div>
+        <div class="ck pass"><span class="ic"></span><div><div>Look-ahead tests pass</div><div class="x">14 / 14</div></div></div>
+        <div class="ck pass"><span class="ic"></span><div><div>Combination weights fit without holdout data</div></div></div>
+        <div class="ck ${ready?'pass':'you'}"><span class="ic"></span><div><div>Real Coinbase fee schedule entered</div><div class="x">${ready?'Confirmed':'Still placeholders. Blocks the freeze.'}</div></div>${ready?'':'<a class="btn" href="#risk">Fix</a>'}</div>
+      </div>
+      <div style="height:16px"></div>
+      ${STATE.frozen?'<p class="note">Frozen in this mock. Code, parameters, sizing and weights are locked.</p>':`<button class="btn approve" id="freeze" ${ready?'':'disabled'}>Approve freeze</button> <span class="note">${ready?'':'Enter the real fees first'}</span>`}
+    </section>
+    <section class="card ${STATE.frozen&&STATE.holdout==='sealed'?'attn':''}"><div class="card-h"><h2>Holdout</h2><span class="chip ${STATE.holdout==='open'?'ok':''}">${STATE.holdout==='open'?'opened':'sealed'}</span></div>
+      ${STATE.holdout==='open'?`<div class="sealed"><b>Holdout opened in the mock.</b><p class="note">In the real dashboard this is where the final verdict for each strategy and the combination appears, with the date it was opened and any logged re-run after a fix. The mock stops here so it never shows invented results.</p></div>`:
+      `<div class="sealed"><p>2025-01-01 → latest data. Opened once for all strategies and the combination together. No re-tuning afterwards.</p>
+        <div class="confirm"><label for="hconf" class="note">Type <span class="mono">OPEN HOLDOUT</span> to confirm</label></div>
+        <div class="confirm"><input id="hconf" autocomplete="off" ${STATE.frozen?'':'disabled'} placeholder="${STATE.frozen?'':'freeze first'}"><button class="btn approve" id="hopen" disabled>Open holdout</button></div></div>`}
+    </section>
+  </div>`;
+}
+
+const RUNS=[
+ {id:'run_0418',at:'2026-11-26 09:42',agent:'report',what:'Built comparison report (dev + validation)',dur:'1m 12s',st:'ok'},
+ {id:'run_0417',at:'2026-11-26 09:31',agent:'gate',what:'Validation gate: 3 pass, 2 killed (S2, S3)',dur:'0m 08s',st:'ok'},
+ {id:'run_0416',at:'2026-11-26 08:55',agent:'backtest',what:'Ran all strategies at 1× and 2× costs',dur:'34m 20s',st:'ok'},
+ {id:'run_0415',at:'2026-11-26 07:40',agent:'walk-forward',what:'Retrained S3 monthly, 48 windows',dur:'1h 12m',st:'ok'},
+ {id:'run_0414',at:'2026-11-26 06:58',agent:'walk-forward',what:'Retrained S2 monthly, 48 windows',dur:'41m 03s',st:'ok'},
+ {id:'run_0413',at:'2026-11-26 06:30',agent:'tests',what:'pytest: 112 passed, look-ahead 14 / 14',dur:'2m 41s',st:'ok'},
+ {id:'run_0412',at:'2026-11-26 06:02',agent:'data',what:'Downloaded 2026-10 klines and funding, 4 symbols',dur:'3m 18s',st:'ok'},
+ {id:'run_0411',at:'2026-11-25 22:15',agent:'backtest',what:'S4 variant v8: add SOL/BTC secondary',dur:'6m 55s',st:'warn',note:'XRP/BTC history thinner than expected'},
+ {id:'run_0410',at:'2026-11-25 21:40',agent:'holdout-guard',what:'Refused a holdout read from a notebook cell',dur:'0m 01s',st:'blocked'}
+];
+function vRuns(){
+  const st=r=>r.st==='ok'?'<span class="chip ok">ok</span>':r.st==='blocked'?'<span class="chip">blocked by guard</span>':'<span class="chip">check note</span>';
+  return `
+  <div class="head"><div><h1>Runs & agents</h1><p>Every job the harness ran, which agent ran it, how long it took, and anything it flagged.</p></div><button class="btn primary" id="runall">Run full pipeline</button></div>
+  <div class="grid g-4">
+    ${[['data','Downloader','idle · next 2026-12-01'],['walk-forward','Retrainer','idle'],['backtest','Backtester','idle'],['holdout-guard','Holdout guard','armed']].map(([k,n,s])=>`<div class="card kpi"><span class="lab">${n}</span><span class="val" style="font-size:16px">${s.split(' · ')[0]}</span><span class="sub mono">${k}${s.includes('·')?' · '+s.split(' · ')[1]:''}</span></div>`).join('')}
+  </div>
+  <section class="card"><div class="card-h"><h2>Run log</h2><p>Times in UTC</p></div>
+    <div class="tbl-wrap"><table><thead><tr><th>Run</th><th>Started</th><th>Agent</th><th>What happened</th><th class="r">Took</th><th>Status</th></tr></thead><tbody>
+    ${RUNS.map(r=>`<tr><td class="idc">${r.id}</td><td class="num">${r.at}</td><td class="mono" style="font-size:12px">${r.agent}</td><td style="white-space:normal;min-width:240px">${esc(r.what)}${r.note?`<div class="note">${esc(r.note)}</div>`:''}</td><td class="r num">${r.dur}</td><td>${st(r)}</td></tr>`).join('')}
+    </tbody></table></div>
+  </section>`;
+}
+
+function months(){const a=[];for(let y=2021;y<=2026;y++)for(let m=1;m<=12;m++){if(y===2026&&m>10)break;a.push(y+'-'+String(m).padStart(2,'0'))}return a}
+function vData(){
+  const ms=months();const start={BTC:'2021-01',ETH:'2021-01',SOL:'2021-03',XRP:'2021-06'};const stale=['2021-05','2022-11','2023-03'];
+  const rows=Object.keys(start).map(sym=>`<span class="sym">${sym}</span><div class="cells">${ms.map(m=>{const c=m<start[sym]?'na':m>='2025-01'?'ho':stale.includes(m)?'st':'';return `<i class="${c}" title="${sym} ${m}"></i>`}).join('')}</div>`).join('');
+  const axis=ms.map(m=>`<span>${m.endsWith('-01')?m.slice(0,4):''}</span>`).join('');
+  const basis=Array.from({length:16},(_,i)=>{const r=rng(91+i);return 2+Math.sin(i/2.5)*2.4+(r()-.5)*2});
+  return `
+  <div class="head"><div><h1>Data</h1><p>What has been downloaded from the Binance public archive, where the gaps are, and how far Binance prices sit from Coinbase.</p></div><button class="btn" id="dl">Download latest month</button></div>
+  <div class="grid g-4">
+    <div class="card kpi"><span class="lab">Bars cached (15m)</span><span class="val">${(ms.length*30.4*96*4/1e6).toFixed(2)}M</span><span class="sub">4 symbols · 70 months</span></div>
+    <div class="card kpi"><span class="lab">Stale bars</span><span class="val">312</span><span class="sub">forward-filled, never traded on</span></div>
+    <div class="card kpi"><span class="lab">Funding settlements</span><span class="val">25,410</span><span class="sub">00 / 08 / 16 UTC</span></div>
+    <div class="card kpi"><span class="lab">Last download</span><span class="val" style="font-size:20px">2026-11-26</span><span class="sub mono">run_0412 · zip checks passed</span></div>
+  </div>
+  <section class="card"><div class="card-h"><h2>Coverage by month</h2><p>Each cell is one month of 15-minute candles</p></div>
+    <div class="cov">${rows}<span></span><div class="covx">${axis}</div></div>
+    <div class="keys"><span><i style="background:var(--teal)"></i>complete</span><span><i style="background:var(--teal);opacity:.45"></i>has stale bars</span><span><i style="background:repeating-linear-gradient(135deg,var(--teal) 0 2px,transparent 2px 4px);opacity:.55"></i>holdout, sealed</span><span><i style="background:var(--tint);border:1px solid var(--border)"></i>not listed yet</span></div>
+  </section>
+  <section class="card"><div class="card-h"><h2>Binance vs Coinbase basis</h2><p>Mean monthly price gap, BTC perpetual, in basis points. Coinbase history starts 2025-07.</p></div>
+    ${basisChart(basis)}
+  </section>`;
+}
+function basisChart(v){const W=680,h=180,L=44,R=16,T=12,B=26,iw=W-L-R,ih=h-T-B;const mn=-2,mx=7;const sx=i=>L+i/(v.length-1)*iw,sy=x=>T+ih-(x-mn)/(mx-mn)*ih;
+  let g=[-2,0,2,4,6].map(t=>`<line x1="${L}" x2="${L+iw}" y1="${sy(t)}" y2="${sy(t)}" stroke="var(--border)"/><text class="ax" x="${L-8}" y="${sy(t)+3}" text-anchor="end">${t}</text>`).join('');
+  const lab=['2025-07','2025-10','2026-01','2026-04','2026-07','2026-10'];[0,3,6,9,12,15].forEach((i,k)=>g+=`<text class="ax" x="${sx(i)}" y="${h-6}" text-anchor="middle">${lab[k]}</text>`);
+  const d=v.map((x,i)=>(i?'L':'M')+sx(i)+' '+sy(x)).join('');
+  return `<svg viewBox="0 0 ${W} ${h}" role="img" aria-label="Basis in basis points"><path d="${d}L${sx(v.length-1)} ${sy(0)}L${sx(0)} ${sy(0)}Z" fill="var(--teal-soft)"/><path d="${d}" fill="none" stroke="var(--teal)" stroke-width="1.75"/><circle cx="${sx(v.length-1)}" cy="${sy(v[v.length-1])}" r="3" fill="var(--teal)"/></svg>`}
+
+function vRisk(){
+  const rows=STRATS.map(s=>({label:s.id+' '+s.name,a:s.val.sh,b:s.val.sh-s.turnover*.011}));
+  return `
+  <div class="head"><div><h1>Costs & risk</h1><p>The cost model and risk rules every strategy shares. Sizing is fixed and never tuned per strategy.</p></div></div>
+  <div class="grid g-2">
+    <section class="card ${STATE.feesOk?'':'attn'}"><div class="card-h"><h2>Cost model</h2>${STATE.feesOk?'<span class="chip ok">confirmed</span>':'<span class="chip you">placeholders</span>'}</div>
+      <dl class="kv">
+        <dt>Taker fee<small>Default for every fill</small></dt><dd>6.0 bps ${STATE.feesOk?'':'<span class="chip you">placeholder</span>'}</dd>
+        <dt>Maker fee<small>Scenario only</small></dt><dd>2.0 bps ${STATE.feesOk?'':'<span class="chip you">placeholder</span>'}</dd>
+        <dt>Slippage<small>Sensitivity run at 1, 3, 6 bps</small></dt><dd>3.0 bps</dd>
+        <dt>Funding<small>Binance proxy, adjusted by measured Coinbase gap</small></dt><dd>per bar</dd>
+        <dt>Stress multiplier</dt><dd>2.0×</dd>
+      </dl>
+      <div style="height:16px"></div>
+      ${STATE.feesOk?'<p class="note">Fees confirmed in this mock.</p>':'<button class="btn approve" id="fees">I have entered the real Coinbase fees</button>'}
+    </section>
+    <section class="card"><div class="card-h"><h2>Risk rules</h2><span class="chip ok">enforced in engine</span></div>
+      <dl class="kv">
+        <dt>Volatility target<small>Equal risk per coin, trailing vol only</small></dt><dd>15% / yr</dd>
+        <dt>Gross leverage cap<small>Venue allows 10×</small></dt><dd>2.0×</dd>
+        <dt>Daily loss limit<small>Flat for the rest of the UTC day</small></dt><dd>3%</dd>
+        <dt>Worst drawdown allowed</dt><dd>20%</dd>
+        <dt>Fill rule</dt><dd>close t → open t+1</dd>
+      </dl>
+    </section>
+  </div>
+  <section class="card"><div class="card-h"><h2>2024 Sharpe at 1× and 2× costs</h2><div class="legend"><span><i></i>1× costs</span><span><i class="n"></i>2× costs</span></div></div>
+    ${barPairs(rows)}
+    <p class="note">High-turnover strategies lose the most. A strategy that passes at 1× but not at 2× is reported as fragile and does not go to stage 3.</p>
+  </section>
+  <section class="card"><div class="card-h"><h2>Daily loss limit hits</h2><p>Development + validation</p></div>
+    <div class="tbl-wrap"><table><thead><tr><th>Strategy</th><th class="r">Days flattened</th><th class="r">Turnover / yr</th><th>At 2× costs</th></tr></thead><tbody>
+    ${STRATS.map(s=>`<tr><td><span class="idc">${s.id}</span> ${esc(s.name)}</td><td class="r num">${s.dll}</td><td class="r num">${s.turnover}×</td><td>${stressChip(s.stress)}</td></tr>`).join('')}
+    </tbody></table></div>
+  </section>`;
+}
+
+function vReadiness(){
+  const surv=STRATS.filter(s=>s.gate);
+  return `
+  <div class="head"><div><h1>Go-live readiness</h1><p>What has to be true before any survivor trades on paper, then live at small size from New York.</p></div><span class="chip">Real order placement is not built in this project</span></div>
+  <div class="grid g-main">
+    <section class="card"><div class="card-h"><h2>Checklist to paper trading</h2><p>Target: paper trading by late Feb 2027</p></div>
+      <div class="checks">
+        <div class="ck ${STATE.futuresOk?'pass':'you'}"><span class="ic"></span><div><div>Futures enabled on your Coinbase account</div><div class="x">Only you can check this in Coinbase.</div></div>${STATE.futuresOk?'<span class="chip ok">done</span>':'<button class="btn approve" id="fut">Mark confirmed</button>'}</div>
+        <div class="ck ${STATE.feesOk?'pass':'you'}"><span class="ic"></span><div><div>Coinbase US futures fee schedule entered</div></div>${STATE.feesOk?'<span class="chip ok">done</span>':'<a class="btn" href="#risk">Review</a>'}</div>
+        <div class="ck"><span class="ic"></span><div><div>Contract specs verified</div><div class="x">BTC nano ≈ 0.01, ETH nano ≈ 0.1, SOL and XRP to confirm</div></div><span class="chip">to verify</span></div>
+        <div class="ck ${STATE.holdout==='open'?'pass':''}"><span class="ic"></span><div><div>Holdout verdict</div><div class="x">At least one strategy or the combination passes every test</div></div><span class="chip">${STATE.holdout==='open'?'opened':'pending'}</span></div>
+        <div class="ck"><span class="ic"></span><div><div>Stage 3 replay tracks the harness</div><div class="x">Same bars, same code path as the live bot</div></div><span class="chip">pending</span></div>
+        <div class="ck"><span class="ic"></span><div><div>Capital decision</div><div class="x">Go at $500 or add capital, after seeing minimum capital per survivor</div></div><span class="chip">later</span></div>
+        <div class="ck"><span class="ic"></span><div><div>Paper API keys added</div><div class="x">Entered by you into the environment, never stored in files</div></div><span class="chip">later</span></div>
+      </div>
+    </section>
+    <section class="card"><div class="card-h"><h2>Capital at whole contracts</h2><p>Filled by stage 3</p></div>
+      <div class="tbl-wrap"><table><thead><tr><th>Survivor</th><th class="r">Min capital</th><th class="r">DD at $500</th></tr></thead><tbody>
+      ${surv.map(s=>`<tr><td><span class="idc">${s.id}</span> ${esc(s.name)}</td><td class="r num">—</td><td class="r num">—</td></tr>`).join('')}
+      </tbody></table></div>
+      <p class="note" style="margin-top:12px">At $500 with a 2× cap a BTC position is roughly one nano contract or none, so the real drawdown can be far larger than the research run shows. Stage 3 re-checks the 20% limit at $500.</p>
+    </section>
+  </div>`;
+}
+
+/* ---------- Shell, routing, events ---------- */
+function renderNav(){
+  const n=queueItems().filter(x=>!x.done).length;
+  document.getElementById('nav').innerHTML=VIEWS.map(([k,l])=>`<a href="#${k}" ${STATE.view===k?'aria-current="page"':''}><span class="dot"></span>${l}${k==='overview'&&n?`<span class="badge">${n}</span>`:''}</a>`).join('');
+  document.getElementById('guard').innerHTML=`<h3>Guardrails</h3>
+    <div class="gline"><span>Order placement</span><span class="chip">not built</span></div>
+    <div class="gline"><span>Holdout</span><span class="chip ${STATE.holdout==='open'?'ok':''}">${STATE.holdout}</span></div>
+    <div class="gline"><span>Fees</span>${STATE.feesOk?'<span class="chip ok">real</span>':'<span class="chip you">placeholder</span>'}</div>
+    <div class="gline"><span>Look-ahead</span><span class="chip ok">14 / 14</span></div>`;
+}
+function render(){
+  renderNav();
+  const v={overview:vOverview,strategies:vStrategies,verdict:vVerdict,runs:vRuns,data:vData,risk:vRisk,readiness:vReadiness}[STATE.view]||vOverview;
+  document.getElementById('view').innerHTML=v();
+}
+let tt;function toast(msg){const t=document.getElementById('toast');t.innerHTML=msg;t.hidden=false;clearTimeout(tt);tt=setTimeout(()=>t.hidden=true,3200)}
+function route(){const h=location.hash.slice(1);STATE.view=VIEWS.some(v=>v[0]===h)?h:(h?'overview':STATE.view);try{localStorage.setItem('csl-view',STATE.view)}catch(e){}render();window.scrollTo(0,0)}
+window.addEventListener('hashchange',route);
+document.addEventListener('click',e=>{
+  const row=e.target.closest('[data-sel]');if(row){STATE.sel=row.dataset.sel;if(STATE.view!=='strategies'){location.hash='strategies';return}render();return}
+  const rb=e.target.closest('[data-range]');if(rb){STATE.range=rb.dataset.range;render();return}
+  const id=e.target.id;
+  if(id==='fees'){STATE.feesOk=true;render();toast('Mock: fees marked as confirmed. <b>Freeze is unblocked.</b>')}
+  if(id==='fut'){STATE.futuresOk=true;render();toast('Mock: Futures access marked confirmed.')}
+  if(id==='freeze'){STATE.frozen=true;render();toast('Mock: freeze approved. <b>Holdout can be opened once.</b>')}
+  if(id==='hopen'){STATE.holdout='open';render();toast('Mock: holdout opened. No results are shown in the mock.')}
+  if(id==='runall')toast('Mock: in the real dashboard this starts data → backtest → gate → report.');
+  if(id==='dl')toast('Mock: would download the next complete month from data.binance.vision.');
+});
+document.addEventListener('keydown',e=>{const row=e.target.closest&&e.target.closest('[data-sel]');if(row&&(e.key==='Enter'||e.key===' ')){e.preventDefault();row.click()}});
+document.addEventListener('input',e=>{if(e.target.id==='hconf'){document.getElementById('hopen').disabled=e.target.value.trim()!=='OPEN HOLDOUT'}});
+route();
+</script>
+
+</body></html>

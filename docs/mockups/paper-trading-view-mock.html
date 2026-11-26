@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Paper Trading Mock</title>
+<!-- Reference mockup Tishan approved on 2026-11-26 for the Strategy Lab "Paper trading" view. All numbers are made up. -->
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+body{margin:0;padding:16px;background:#F8FAFC}
+.pd{--navy:#0B1F33;--teal:#14B8A6;--amber:#F59E0B;--paper:#F8FAFC;--b:rgba(11,31,51,.12);--t2:rgba(11,31,51,.7);--t3:rgba(11,31,51,.5);--ts:rgba(20,184,166,.12);--as:rgba(245,158,11,.14);font-family:Inter,system-ui,sans-serif;color:var(--navy);background:var(--paper);border-radius:12px;overflow:hidden;border:1px solid var(--b);max-width:900px;margin:0 auto}
+.pd .m{font-family:"JetBrains Mono",monospace;font-variant-numeric:tabular-nums}
+.pd .c{background:#fff;border:1px solid var(--b);border-radius:12px;padding:14px 16px;min-width:0}
+.pd .lab{font-size:12px;color:var(--t2)}
+.pd .chip{display:inline-flex;align-items:center;gap:6px;font:500 11px "JetBrains Mono",monospace;padding:2px 8px;border-radius:999px;border:1px solid var(--b);background:rgba(11,31,51,.05);color:var(--t2)}
+.pd .chip.ok{background:var(--ts);border-color:rgba(20,184,166,.55);color:var(--navy)}
+.pd .chip.you{background:var(--as);border-color:var(--amber);color:var(--navy)}
+.pd .row{display:grid;grid-template-columns:52px minmax(0,1fr);gap:10px;padding:7px 0;border-top:1px solid var(--b);font-size:13px}
+</style></head><body>
+<div class="pd">
+<div style="background:#0B1F33;color:#F8FAFC;display:flex;align-items:center;gap:12px;padding:0 16px;height:46px">
+<b style="font-weight:600;font-size:14px">Crypto Strategy Lab</b>
+<span class="m" style="font-size:12px;color:rgba(248,250,252,.6)">paper trading · HP trend · $5,000</span>
+<span class="m" style="margin-left:auto;font-size:11px;padding:2px 8px;border:1px solid rgba(248,250,252,.3);border-radius:999px">MOCK · made-up numbers</span>
+</div>
+<div style="height:2px;background:#14B8A6;position:relative"><div style="position:absolute;right:0;top:0;width:32px;height:2px;background:#F59E0B"></div></div>
+<div style="padding:16px;display:flex;flex-direction:column;gap:12px">
+<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+<span class="chip ok">Bot running · paper mode</span><span class="chip">Last check 14:15 UTC</span><span class="chip">Next check 14:30</span><span class="chip">Next rebalance 00:00 UTC · in 9h 30m</span><span class="chip">Day 12 of paper period</span>
+</div>
+<div class="c" style="border-color:#F59E0B;background:linear-gradient(rgba(245,158,11,.14),rgba(245,158,11,.14)),#fff">
+<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><b style="font-weight:500;font-size:14px">Needs you</b><span class="chip you">1 open</span></div>
+<div style="font-size:13px;margin-top:6px">Your Mac slept 01:10–07:45 UTC, so 26 checks were missed. Logged as downtime; no trades were replayed.</div>
+</div>
+<div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px">
+<div class="c"><div class="lab">Paper equity</div><div class="m" style="font-size:22px;font-weight:500">$5,214</div><div class="lab" style="color:var(--t3)">+4.3% since start</div></div>
+<div class="c"><div class="lab">Today vs 3% limit</div><div class="m" style="font-size:22px;font-weight:500">−0.4%</div><div style="height:6px;background:rgba(11,31,51,.08);border-radius:3px;margin-top:6px"><div style="width:13%;height:6px;background:#14B8A6;border-radius:3px"></div></div></div>
+<div class="c"><div class="lab">Position</div><div class="m" style="font-size:15px;font-weight:500;margin-top:4px">BTC +1 · ETH +4</div><div class="lab" style="color:var(--t3)">nano contracts</div></div>
+<div class="c"><div class="lab">Exposure</div><div class="m" style="font-size:22px;font-weight:500">0.33×</div><div class="lab" style="color:var(--t3)">target 0.31× · cap 2×</div></div>
+</div>
+<div class="c">
+<div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px"><b style="font-weight:500;font-size:14px">Paper equity vs what the replay expects</b><span class="lab">dashed = replay of the same days</span></div>
+<svg viewBox="0 0 640 170" style="width:100%;height:auto;display:block;margin-top:8px" role="img" aria-label="Mock equity curve">
+<g stroke="rgba(11,31,51,.12)"><line x1="40" x2="600" y1="20" y2="20"/><line x1="40" x2="600" y1="70" y2="70"/><line x1="40" x2="600" y1="120" y2="120"/></g>
+<g font-family="JetBrains Mono" font-size="10" fill="rgba(11,31,51,.5)"><text x="34" y="23" text-anchor="end">$5.3k</text><text x="34" y="73" text-anchor="end">$5.1k</text><text x="34" y="123" text-anchor="end">$4.9k</text><text x="40" y="160">day 1</text><text x="560" y="160">day 12</text></g>
+<rect x="300" y="15" width="40" height="125" fill="rgba(11,31,51,.05)"/><text x="320" y="150" font-family="JetBrains Mono" font-size="10" fill="rgba(11,31,51,.5)" text-anchor="middle">Mac asleep</text>
+<polyline fill="none" stroke="#8F99A3" stroke-width="1.5" stroke-dasharray="6 4" points="40,100 90,95 140,92 190,85 240,80 290,70 340,66 390,60 440,58 490,52 540,48 600,45"/>
+<polyline fill="none" stroke="#14B8A6" stroke-width="2" points="40,100 90,97 140,90 190,88 240,82 290,74 340,74 390,66 440,62 490,57 540,52 600,49"/>
+<circle cx="600" cy="49" r="3" fill="#14B8A6"/>
+</svg></div>
+<div style="display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:12px">
+<div class="c"><b style="font-weight:500;font-size:14px">Recent events</b><div style="margin-top:8px">
+<div class="row" style="border-top:0"><span class="m" style="font-size:12px;color:var(--t3)">14:15</span><span>Check OK · data fresh · no orders</span></div>
+<div class="row"><span class="m" style="font-size:12px;color:var(--t3)">07:45</span><span>Woke after downtime · 26 checks missed</span></div>
+<div class="row"><span class="m" style="font-size:12px;color:var(--t3)">00:00</span><span>Rebalance · bought 1 ETH contract at $2,251.0 · fee $0.25</span></div>
+<div class="row"><span class="m" style="font-size:12px;color:var(--t3)">00:00</span><span>New target · BTC +0.15 · ETH +0.16 of equity</span></div>
+</div></div>
+<div class="c"><b style="font-weight:500;font-size:14px">Paper period so far</b>
+<div style="margin-top:8px;font-size:13px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 12px">
+<span class="lab">Return</span><span class="m">+4.3%</span><span class="lab">Worst drawdown</span><span class="m">2.1%</span><span class="lab">Fees paid</span><span class="m">$3.75</span><span class="lab">Loss-limit days</span><span class="m">0</span><span class="lab">Uptime</span><span class="m">91%</span><span class="lab">Matches replay</span><span class="m">0.99 corr</span>
+</div></div></div>
+<p class="lab" style="margin:0">Not shown in this mock but required: a Controls card (Pause, Resume, Flatten now with typed FLATTEN, Stop bot with typed STOP).</p>
+</div></div>
+</body></html>
