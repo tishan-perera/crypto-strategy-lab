@@ -1,7 +1,6 @@
 """Replay data feed that refuses to hand out data from the future."""
 from __future__ import annotations
 
-import numpy as np
 import pandas as pd
 
 from cryptobt.data.load import _resample, align_funding
