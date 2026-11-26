@@ -16,7 +16,7 @@ from __future__ import annotations
 import ast
 import json
 import os
-from collections.abc import Callable, Sequence
+from collections.abc import Mapping, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -310,7 +310,7 @@ def _basis_note(p: Paths) -> str | None:
 
 
 def _fmt_bps(fees) -> str:
-    if not isinstance(fees, dict):
+    if not isinstance(fees, Mapping):
         return f"{fees:g}"
     return ", ".join(f"{s.removesuffix('USDT')} {v:.1f}" for s, v in fees.items())
 
@@ -324,7 +324,8 @@ def _common_notes(p: Paths) -> list[str]:
         f"Coinbase taker fees per coin: {_fmt_bps(config.TAKER_FEE_BPS)} bps, plus "
         f"{config.SLIPPAGE_BPS:g} bps slippage per unit traded; the stress test doubles both. "
         "Each is one nano contract's commission (0.02%, $0.15 minimum) plus the $0.10 exchange "
-        "fee, at 2026-10-31 prices.",
+        "fee, at 2026-10-31 prices and applied unchanged to all history (the $0.25 floor costs "
+        "more in bps when prices were lower).",
         "Daily-bar strategies are tested on daily bars; the intraday 3% loss limit cannot trigger "
         "for them. Stage 3 replays them on 15-minute bars.",
     ]
