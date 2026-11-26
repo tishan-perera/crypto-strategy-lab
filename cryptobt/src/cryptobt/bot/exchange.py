@@ -87,14 +87,16 @@ class SimulatedExchange:
         if contracts == 0:
             raise ValueError("contracts must be non-zero")
 
-        # Venue leverage check against pre-trade equity.
-        gross = 0.0
+        # Venue leverage check against pre-trade equity. An order that does not add gross
+        # (closing or reducing this coin) is never refused, so a flatten works in a crash.
+        others = 0.0
         for s, n in self._pos.items():
-            if s == symbol:
-                gross += abs(n + contracts) * spec.size * ref_price
-            elif n:
-                gross += abs(n) * self._specs[s].size * self._mark[s]
-        if gross > VENUE_LEVERAGE_CAP * self.equity() + 1e-9:
+            if s != symbol and n:
+                others += abs(n) * self._specs[s].size * self._mark[s]
+        held = self._pos[symbol]
+        gross = others + abs(held + contracts) * spec.size * ref_price
+        reduces = abs(held + contracts) <= abs(held)
+        if not reduces and gross > VENUE_LEVERAGE_CAP * self.equity() + 1e-9:
             raise OrderRejected(
                 f"{symbol} {contracts:+d}: gross {gross:.2f} exceeds "
                 f"{VENUE_LEVERAGE_CAP}x equity {self.equity():.2f}")

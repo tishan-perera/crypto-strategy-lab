@@ -96,3 +96,17 @@ def test_funding_ignores_missing_and_nan_and_short_receives():
     paid = ex.apply_funding({"BTCUSDT": 0.0001})
     assert paid == pytest.approx(-0.05)
     assert ex.funding_paid == pytest.approx(-0.05)
+
+
+def test_reducing_order_never_rejected():
+    ex = SimulatedExchange(1_000.0, ["BTCUSDT", "ETHUSDT"], slippage_bps=0.0, charge_fees=False)
+    ex.place_market_order(T0, "BTCUSDT", 10, 50_000.0)  # $5000 notional
+    ex.place_market_order(T0, "ETHUSDT", 20, 2_000.0)  # $4000 notional
+    ex.mark({"BTCUSDT": 41_000.0, "ETHUSDT": 2_000.0})  # equity 100; gross 8100 > 10 x 100
+    assert ex.equity() == pytest.approx(100.0)
+    f = ex.place_market_order(T1, "BTCUSDT", -10, 41_000.0)  # still > 10x after, but reduces
+    assert f.contracts == -10 and ex.positions()["BTCUSDT"] == 0
+    ex.place_market_order(T1, "ETHUSDT", -1, 2_000.0)  # partial reduce also fills
+    assert ex.positions()["ETHUSDT"] == 19
+    with pytest.raises(OrderRejected):  # an order that adds gross is still checked
+        ex.place_market_order(T1, "ETHUSDT", 1, 2_000.0)
