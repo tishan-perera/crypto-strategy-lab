@@ -214,16 +214,21 @@ class LiveFeed:
                 except MarketDataError:
                     got = None
             candle = got.loc[t] if got is not None and t in got.index else None
-            known = self._rows[s].get(t, {}).get("open", math.nan)
-            self._store_final(s, t, candle, known, persist=True)
+            opened = self._rows[s].get(t, {})
+            known = opened.get("open", math.nan)
+            # the loop saw this bar stale at its open: the stored row must say so too
+            missed = "close" not in opened and bool(opened.get("stale", False))
+            self._store_final(s, t, candle, known, persist=True, missed_open=missed)
         self._opened.add(t)
         self._closed.add(t)
         self._prune(t + BAR)
 
     def _store_final(self, s: str, t: pd.Timestamp, candle: pd.Series | None,
-                     known_open: float, persist: bool) -> None:
+                     known_open: float, persist: bool, missed_open: bool = False) -> None:
         """Missing or zero-volume candle -> stale, close forward-filled from the previous
-        close, open kept if known."""
+        close, open kept if known. A real candle for a bar whose open was missed at
+        ``wait_open`` keeps Coinbase's OHLCV but stays stale, so a replay of the stored bars
+        skips it exactly as the paper bot did."""
         if candle is not None:
             self._received[s] = max(t, self._received.get(s, t))
         live = candle is not None and _finite(candle["volume"]) and float(candle["volume"]) > 0
@@ -231,7 +236,7 @@ class LiveFeed:
             row = {c: float(candle[c]) for c in _COLS}
             if _finite(known_open):
                 row["open"] = float(known_open)
-            row["stale"] = False
+            row["stale"] = bool(missed_open)
         else:
             prev = self._prev_close(s, t)
             close = prev if _finite(prev) else (

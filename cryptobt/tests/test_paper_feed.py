@@ -380,3 +380,44 @@ def test_daily_falls_back_to_resampled_bars_when_fetch_fails():
         assert d.index[-1] == day(1)
         pd.testing.assert_frame_equal(d.iloc[-1:], _resample(bars[s], "1D").iloc[1:2],
                                       check_freq=False)
+
+
+def test_missed_open_stored_stale_keeps_parity():
+    n_days, start, end = 101, day(95), day(99)
+    bars = scaled_bars(n_days)
+    store = StubStore()
+    feed, client, clock = make_feed(bars, start, store=store)
+    strategy = HPTrend(window=60)
+    ex = SimulatedExchange(PAPER_CAPITAL, feed.symbols)
+    loop = BotLoop(strategy, feed, ex)
+    t_miss = day(98)  # a rebalance bar where ETH trades: a missed open delays it
+    eth = PRODUCTS["ETHUSDT"]
+    steps = pd.date_range(start, end, freq="15min", tz="UTC", inclusive="left")
+    for t in steps:
+        clock.set(t)
+        client.drop = {(eth, t)} if t == t_miss else set()
+        feed.wait_open(t)
+        loop.on_bar_open(t)
+        client.drop = set()  # the final candle does arrive
+        clock.set(t + BAR)
+        feed.close_bar(t)
+        loop.on_bar_close(t)
+
+    row = store.frame("ETHUSDT").loc[t_miss]
+    assert bool(row["stale"])
+    for c in COLS:
+        assert row[c] == bars["ETHUSDT"].loc[t_miss, c]
+    assert not store.frame("BTCUSDT").loc[t_miss, "stale"]
+
+    stored = {s: df.copy() for s, df in bars.items()}
+    for s in SYMS:
+        stored[s].loc[steps] = store.frame(s)
+    funding = no_funding(SYMS)
+    res = replay(strategy, stored, funding, PAPER_CAPITAL, start, end,
+                 targets=loop.recorded_targets)
+    assert ex.fills == res.fills
+    assert any(f.ts == t_miss + BAR and f.symbol == "ETHUSDT" for f in ex.fills)
+    # the stale flag is what keeps parity: the raw bars would trade ETH at t_miss
+    raw = replay(strategy, bars, funding, PAPER_CAPITAL, start, end,
+                 targets=loop.recorded_targets)
+    assert raw.fills != res.fills
