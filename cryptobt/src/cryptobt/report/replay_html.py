@@ -52,6 +52,7 @@ class ReplayReport:
     track_max_ann_diff: float = 0.03
     replay_capital: float = 500.0
     failed_periods: list[str] = field(default_factory=list)  # periods where $500 broke the limit
+    period_days: dict[str, int] = field(default_factory=dict)  # period -> number of days replayed
 
 
 def tracking_definition(min_corr: float, max_ann_diff: float) -> str:
@@ -110,6 +111,11 @@ def _headline(d: ReplayReport) -> str:
     dd_detail = (f"Worst drawdown {_pct(worst)} against the {_pct(d.max_drawdown_limit)} limit, "
                  "in every replayed period" if d.drawdown_500_ok else
                  f"Worst drawdown {_pct(worst)} against the {_pct(d.max_drawdown_limit)} limit")
+    untr = [(p, r.untradable_days, d.period_days.get(p)) for p in d.periods for r in d.rows
+            if r.period == p and r.capital == d.replay_capital and not r.reference]
+    if any(u for _, u, _ in untr):
+        share = "; ".join(f"{u:,} of {n:,} days in {p}" if n else f"{u:,} days in {p}" for p, u, n in untr)
+        dd_detail += f". Target not tradable on {share}, so the bot barely traded"
     if d.min_capital is None:
         mc, mc_detail = "None on the grid", f"No capital up to {_cap(max(d.capitals))} tracks the harness in every period"
     else:
@@ -179,7 +185,8 @@ def _curves(d: ReplayReport) -> str:
     for p in d.periods:
         series = d.equity.get(p) or {}
         chart = _line_chart(series, log=True, fmt_y=lambda v: f"{v:.2f}x",
-                            label=f"Growth of 1 unit in {p}, log scale", rebase=True)
+                            label=f"Growth of 1 unit in {p}, log scale", rebase=True,
+                            baselines={k for k in series if k.startswith("harness")})
         parts.append(f'<div class="period"><h3>{_esc(p)}</h3>{chart}</div>')
     return "".join(parts)
 

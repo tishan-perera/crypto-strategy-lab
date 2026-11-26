@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import shutil
 from pathlib import Path
 
@@ -165,3 +166,48 @@ def test_bot_package_has_no_network():
         text = f.read_text()
         for word in ("requests", "urllib", "http", "socket", "api.coinbase"):
             assert word not in text, f"{f.name} mentions {word}"
+
+
+def _synthetic_report(**kw):
+    from cryptobt.report.replay_html import ReplayReport, ReplayRow
+
+    idx = pd.date_range("2024-01-01", periods=60, freq="D", tz="UTC")
+    curve = lambda k: pd.Series([1.0 + k * i / 100 for i in range(60)], index=idx)  # noqa: E731
+    row = ReplayRow(period="development", capital=500.0, reference=False, total_return=0.1,
+                    daily_sharpe=1.0, max_drawdown=0.05, fees_paid=1.0, funding_paid=0.0,
+                    untradable_days=695, mean_intended_gross=1.0, mean_actual_gross=0.2,
+                    loss_limit_days=0, rejected_orders=0, corr=0.5, ann_diff=0.01, tracks=False)
+    base = dict(
+        strategy="s1_hp_trend", params={"window": 30}, commit="abc123", periods=["development"],
+        capitals=[500.0], reference_capital=1e6, rows=[row],
+        equity={"development": {"$500": curve(1), "$5,000 (minimum capital)": curve(2),
+                                "harness (1x costs)": curve(3)}},
+        min_capital=5000.0, reference_tracks=True, drawdown_500_ok=True, max_drawdown_limit=0.2,
+        notes=[], period_days={"development": 1095})
+    base.update(kw)
+    return ReplayReport(**base)
+
+
+def test_harness_line_is_dashed_navy_tint_not_teal():
+    from cryptobt.report.html import BASELINE_COLOR
+    from cryptobt.report.replay_html import build_replay_html
+
+    html = build_replay_html(_synthetic_report())
+    paths = {m.group(0) for m in re.finditer(r"<polyline[^>]*>", html)}
+    harness = [p for p in paths if f'stroke="{BASELINE_COLOR}"' in p]
+    assert len(harness) == 1 and 'stroke-dasharray="6 4"' in harness[0]
+    assert "#0B7A6E" not in "".join(harness)
+    solid = [p for p in paths if 'stroke-dasharray' not in p and "stroke=" in p and "fill=\"none\"" in p]
+    assert len(solid) == 2  # the two bot lines stay solid
+
+
+def test_untradable_share_on_500_card():
+    from cryptobt.report.replay_html import build_replay_html
+
+    html = build_replay_html(_synthetic_report())
+    assert "not tradable on 695 of 1,095 days in development" in html
+
+
+def test_replay_notes_mention_drawdown_frequency():
+    notes = " ".join(pipeline._replay_notes(False))
+    assert "15-minute equity" in notes and "not directly comparable" in notes

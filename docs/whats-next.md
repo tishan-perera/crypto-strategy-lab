@@ -38,10 +38,14 @@ These come from the replay, with whole contracts and Coinbase's published per-co
 - **For context:** buying and holding BTC over the holdout lost 17.4%. At double costs, the backtest still made +37.2%.
 
 **Why development is about 1.0 point a year behind the backtest.** The two models charge fees differently:
-- The replay charges the real per-contract costs at each trade's price: the $0.15 minimum commission plus the $0.10 exchange fee. Those fixed dollar costs weigh more when coins are cheaper, as they were in 2021–23.
+- The replay charges the published per-contract costs at each trade's price: the $0.15 minimum commission plus the $0.10 exchange fee. Those fixed dollar costs weigh more when coins are cheaper, as they were in 2021–23.
 - The backtest charged fixed rates set at 2026 prices.
 
 In the $1,000,000 reference run, the 3% daily loss limit also fired on 4 days in development, 1 day in 2024 and 1 day in the holdout. The run didn't measure that effect separately.
+
+## Why only HP trend was replayed
+
+The frozen `combination` also passed the holdout (+6.0%, Sharpe 0.38). It holds `s1_hp_trend` at a weight of 0.51 and `s4_pairs_xrp_btc` at 0.49. Tishan chose to replay HP trend alone, because half the combination is the XRP/BTC pairs leg, which failed its own holdout test. Replaying the combination later would need the pairs leg run through the bot, with 500-XRP contracts.
 
 ## What paper trading needs
 
@@ -51,7 +55,8 @@ In the $1,000,000 reference run, the 3% daily loss limit also fired on 4 days in
 4. **A real `Exchange` connector.** It plugs into the same interface as the simulated exchange, so the strategy code doesn't change. It doesn't exist yet. The first version should only log the orders it would place.
 5. **Position sizing at the chosen capital.** The bot trades whole contracts (BTC 0.01, ETH 0.1). Whatever capital is chosen, the table row for that amount, or the nearest one, shows what the strategy actually does at that size.
 6. **A forward paper-trading period, treated as the real second test.** The holdout has now been used. Paper trading on live prices the bot has never seen is the only honest test left. Fix how long it runs and what counts as a pass before it starts, and don't change the strategy while it runs.
-7. **Residency eligibility.** Coinbase checks residency before granting futures access. Before going live, confirm the account is eligible in the state you'll trade from. New York's rules differ from most states'.
+7. **Residency eligibility.** Coinbase checks residency before granting futures access. Before going live, confirm the account is eligible in the state you'll trade from. Eligibility varies by state.
+8. **A loss-limit flatten that doesn't wait for data.** A live connector must still flatten on a loss-limit breach even if the latest bar is stale or missing. The replay defers that flatten to the next bar's open to stay identical to the backtest.
 
 ## The capital decision
 

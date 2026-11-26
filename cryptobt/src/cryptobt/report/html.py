@@ -222,12 +222,13 @@ def _clean(s: pd.Series, positive: bool) -> pd.Series:
     return s
 
 
-def _style_for(names: list[str]) -> dict[str, tuple[str, str, str]]:
-    """name -> (colour, dasharray, width). Baselines muted/dashed; others cycle the palette."""
+def _style_for(names: list[str], baselines: frozenset[str] | set[str] = frozenset()) -> dict[str, tuple[str, str, str]]:
+    """name -> (colour, dasharray, width). Baselines muted/dashed; others cycle the palette.
+    ``baselines`` adds names to BASELINE_NAMES for this chart."""
     out: dict[str, tuple[str, str, str]] = {}
     i = 0
     for n in names:
-        if n in BASELINE_NAMES:
+        if n in BASELINE_NAMES or n in baselines:
             out[n] = (BASELINE_COLOR, "6 4", "1.5")
         else:
             out[n] = (SERIES_COLORS[i % len(SERIES_COLORS)], "" if i < len(SERIES_COLORS) else "2 3", "2")
@@ -258,7 +259,8 @@ def _rebase(s: pd.Series) -> pd.Series:
     return s / s.iloc[0] if len(s) else s
 
 
-def _line_chart(series: dict[str, pd.Series], *, log: bool, fmt_y, label: str, rebase: bool = False) -> str:
+def _line_chart(series: dict[str, pd.Series], *, log: bool, fmt_y, label: str, rebase: bool = False,
+                baselines: frozenset[str] | set[str] = frozenset()) -> str:
     assert log or not rebase, "rebase needs positive values: use log=True (positive cleaning)"
     cleaned = {k: _clean(v, positive=log) for k, v in series.items()}
     if rebase:  # every line starts at 1.00x at its first valid value
@@ -266,7 +268,7 @@ def _line_chart(series: dict[str, pd.Series], *, log: bool, fmt_y, label: str, r
     cleaned = {k: v for k, v in cleaned.items() if len(v) >= 2}
     if not cleaned:
         return '<p class="empty">No data to chart.</p>'
-    styles = _style_for(list(cleaned))
+    styles = _style_for(list(cleaned), baselines)
     tx = lambda s: s.map(math.log) if log else s  # noqa: E731
     t0 = min(s.index.min() for s in cleaned.values())
     t1 = max(s.index.max() for s in cleaned.values())

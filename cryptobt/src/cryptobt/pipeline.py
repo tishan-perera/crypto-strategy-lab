@@ -843,6 +843,9 @@ def _replay_notes(include_holdout: bool) -> list[str]:
         "contracts in every coin.",
         "The harness reference is the research backtest of the same frozen strategy at 1x costs on daily "
         "bars over the same period.",
+        "The replay's worst drawdown is measured on 15-minute equity, with starting capital as the first "
+        "peak. That is stricter than the research harness's daily figures, so the two are not directly "
+        "comparable.",
     ]
     if include_holdout:
         notes.append("The holdout has been opened, so the holdout period is replayed too.")
@@ -947,6 +950,7 @@ def replay(root: Path, strategy_name: str = REPLAY_STRATEGY, git_info: GitInfo =
         max_drawdown_limit=config.MAX_DRAWDOWN_LIMIT, notes=_replay_notes(guard.is_open),
         track_min_corr=config.TRACK_MIN_CORR, track_max_ann_diff=config.TRACK_MAX_ANN_DIFF,
         replay_capital=replay_capital, failed_periods=dd_failed,
+        period_days={k: int(len(v)) for k, v in harness_daily.items()},
     )
     write_replay_report(report, p.report_dir("replay"))
     _write_strict_json(p.replay, data)
