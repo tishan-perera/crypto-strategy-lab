@@ -1,0 +1,417 @@
+"""The always-on paper runner: the reviewed ``BotLoop`` on live Coinbase bars, by wall clock.
+
+No market-data calls happen here: prices come through the injected ``LiveFeed``, files through
+``PaperStore``, and time through the injected ``clock`` and ``sleep``.
+
+At each 15-minute UTC boundary b the runner closes the bar it opened before (``close_bar`` then
+``on_bar_close``), then opens b (``wait_open`` then ``on_bar_open``), saving state and writing
+the dashboard snapshot after each half. Between boundaries it polls the command inbox.
+
+Honesty rules:
+  - Missed bars (Mac asleep, process down) are logged as ``downtime`` and never replayed: the
+    loop is not called for them. A bar opened before the gap is closed with its final candle.
+  - A bar whose open is already more than ``LATE_OPEN_SECONDS`` old is never filled at; the
+    runner waits for the next boundary and counts the bar as missed.
+  - With stale data (latest closed candle more than ``STALE_BARS`` old) the open half runs
+    with the loop temporarily paused: no orders, except a loss-limit or requested flatten.
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+import subprocess
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+import pandas as pd
+
+from cryptobt.bot.contracts import spec_for
+from cryptobt.bot.exchange import SimulatedExchange
+from cryptobt.bot.loop import BotLoop
+from cryptobt.config import (
+    COMMAND_POLL_SECONDS,
+    DAILY_LOSS_LIMIT,
+    PAPER_CAPITAL,
+    PAPER_PRODUCTS,
+    STALE_ALERT_MINUTES,
+    STALE_BARS,
+)
+from cryptobt.paper.coinbase import MarketDataError
+
+BAR = pd.Timedelta(minutes=15)
+DAY = pd.Timedelta(days=1)
+STRATEGY = "s1_hp_trend"
+LATE_OPEN_SECONDS = 120  # an open older than this at the cycle start is missed, not filled
+KEEP_COMMAND_IDS = 100
+KEEP_DOWNTIME = 200
+SNAPSHOT_EVENTS = 50
+DEFAULT_FREEZE = Path(__file__).resolve().parents[3] / "state" / "freeze.json"
+STATE_VERSION = 1
+
+
+def _ts(x) -> pd.Timestamp:
+    if isinstance(x, pd.Timestamp):
+        return x.tz_convert("UTC") if x.tzinfo is not None else x.tz_localize("UTC")
+    return pd.Timestamp(float(x), unit="s", tz="UTC")
+
+
+def _iso(t: pd.Timestamp | None) -> str | None:
+    return None if t is None else t.isoformat()
+
+
+def _parse(s: str | None) -> pd.Timestamp | None:
+    return None if s is None else _ts(pd.Timestamp(s))
+
+
+def _num(x) -> float | None:
+    try:
+        x = float(x)
+    except (TypeError, ValueError):
+        return None
+    return x if math.isfinite(x) else None
+
+
+def frozen_params(freeze_path: Path) -> dict:
+    """``manifest[s1_hp_trend][params]`` from the freeze file."""
+    manifest = json.loads(Path(freeze_path).read_text(encoding="utf-8"))["manifest"]
+    return dict(manifest[STRATEGY]["params"])
+
+
+class PaperRunner:
+    def __init__(self, store, feed, clock: Callable[[], float] = time.time,
+                 sleep: Callable[[float], None] = time.sleep, keep_awake: bool = True, *,
+                 freeze_path: Path = DEFAULT_FREEZE, strategy=None,
+                 spawn: Callable = subprocess.Popen):
+        self.store = store
+        self.feed = feed
+        self._clock = clock
+        self._sleep = sleep
+        self.keep_awake = keep_awake
+        self.freeze_path = Path(freeze_path)
+        self._strategy = strategy
+        self._spawn = spawn
+        self._started = False
+        self._spawned = False
+        self._stopped = False
+        self._opened_here: set[pd.Timestamp] = set()  # bars whose open half ran in this process
+        self.loop: BotLoop | None = None
+        self.exchange: SimulatedExchange | None = None
+        self.state: dict = {}
+
+    # --- lifecycle -------------------------------------------------------
+
+    def _now(self) -> pd.Timestamp:
+        return _ts(self._clock())
+
+    def _build_strategy(self):
+        if self._strategy is not None:
+            return self._strategy
+        from cryptobt.pipeline import _build  # heavy import, only when the runner starts
+        return _build(STRATEGY, frozen_params(self.freeze_path))
+
+    def start(self) -> None:
+        """Load or initialise state, verify products, prime the feed, log ``start`` and keep
+        the Mac awake. Calling it again does nothing."""
+        if self._started:
+            return
+        now = self._now()
+        symbols = list(self.feed.symbols)
+        if symbols != list(PAPER_PRODUCTS):
+            raise ValueError(f"feed symbols {symbols} differ from PAPER_PRODUCTS "
+                             f"{list(PAPER_PRODUCTS)}")
+        verify = getattr(self.feed.client, "verify_products", None)
+        if callable(verify):
+            verify(dict(self.feed.products))
+        strategy = self._build_strategy()
+        saved = self.store.load_state()
+        first = saved is None
+        if first:
+            self.exchange = SimulatedExchange(PAPER_CAPITAL, symbols)
+            self.loop = BotLoop(strategy, self.feed, self.exchange)
+            paper_start = now.ceil(BAR)  # never fill at an open already in the past
+            self.state = {
+                "version": STATE_VERSION,
+                "paper_start": _iso(paper_start),
+                "start_capital": PAPER_CAPITAL,
+                "symbols": symbols,
+                "products": dict(self.feed.products),
+                "last_opened": None,
+                "last_closed": None,
+                "open_row": None,
+                "processed_bars": 0,
+                "applied_command_ids": [],
+                "resume_after_flatten": False,
+                "downtime": [],
+                "stale_since": None,
+                "fills_logged": 0,
+                "last_target_logged": None,
+                "loss_limit_logged": 0,
+                "peak_equity": PAPER_CAPITAL,
+                "max_drawdown": 0.0,
+                "equity_series": {},
+                "last_check": None,
+            }
+        else:
+            self.exchange = SimulatedExchange.from_state(saved["exchange"], symbols=symbols)
+            self.loop = BotLoop(strategy, self.feed, self.exchange)
+            self.loop.restore(saved["loop"])
+            self.state = {k: v for k, v in saved.items() if k not in ("loop", "exchange")}
+        self.feed.prime(now)
+        self.store.append_event("start", first=first, paper_start=self.state["paper_start"],
+                                symbols=symbols)
+        if self.keep_awake and not self._spawned:
+            self._spawned = True
+            try:
+                self._spawn(["caffeinate", "-i", "-w", str(os.getpid())])
+            except OSError:
+                pass  # not on a Mac: run without the keep-awake assertion
+        self._started = True
+        self._save()
+
+    def run_forever(self) -> int:
+        """Run until a ``stop`` command; returns the exit code (0)."""
+        self.start()
+        while True:
+            rc = self.run_once()
+            if rc is not None:
+                return rc
+            now = self._clock()
+            to_boundary = (_ts(now).floor(BAR) + BAR).timestamp() - now
+            self._sleep(max(0.0, min(float(COMMAND_POLL_SECONDS), to_boundary)))
+
+    def run_once(self, now=None) -> int | None:
+        """One iteration: apply commands, then run the cycle for the current boundary if it
+        is due. Returns 0 after a ``stop`` command, else None."""
+        self.start()
+        if self._apply_commands():
+            return 0
+        now = self._now() if now is None else _ts(now)
+        self._cycle(now)
+        return None
+
+    # --- state -----------------------------------------------------------
+
+    def _save(self) -> None:
+        self.store.save_state({**self.state, "loop": self.loop.to_state(),
+                               "exchange": self.exchange.to_state()})
+        self.store.write_snapshot(self.build_snapshot())
+
+    def _paper_start(self) -> pd.Timestamp:
+        return _parse(self.state["paper_start"])
+
+    def _last_processed(self) -> pd.Timestamp:
+        lo = _parse(self.state["last_opened"])
+        return lo if lo is not None else self._paper_start() - BAR
+
+    # --- commands --------------------------------------------------------
+
+    def _apply_commands(self) -> bool:
+        """Apply inbox commands exactly once, in order. True once a ``stop`` was applied."""
+        for c in self.store.pending_commands():
+            cid, cmd = str(c["id"]), c["cmd"]
+            applied = self.state["applied_command_ids"]
+            if cid in applied:
+                self.store.ack_command(cid)
+                continue
+            fields = {}
+            if cmd == "pause":
+                self.loop.paused = True
+                self.state["resume_after_flatten"] = False
+            elif cmd == "resume":
+                if self.loop.flatten_requested:
+                    self.state["resume_after_flatten"] = True  # resume once flattened
+                    fields["deferred"] = True
+                else:
+                    self.loop.resume()
+            elif cmd == "flatten":
+                self.loop.request_flatten()
+            elif cmd == "stop":
+                self._stopped = True
+            self.store.append_event("command", id=cid, cmd=cmd, **fields)
+            applied.append(cid)
+            del applied[:-KEEP_COMMAND_IDS]
+            self._save()
+            self.store.ack_command(cid)
+            if self._stopped:
+                self.store.append_event("stop", last_opened=self.state["last_opened"])
+                self._save()
+                return True
+        return False
+
+    # --- the 15-minute cycle ---------------------------------------------
+
+    def _cycle(self, now: pd.Timestamp) -> None:
+        b = now.floor(BAR)
+        last = self._last_processed()
+        if b <= last:
+            return  # this boundary's open half already ran (or the paper period hasn't begun)
+        lo, lc = _parse(self.state["last_opened"]), _parse(self.state["last_closed"])
+        if lo is not None and lo != lc:
+            self._close(lo)
+        if (now - b).total_seconds() > LATE_OPEN_SECONDS:
+            return  # b's open is in the past: wait for the next boundary
+        if b - last > BAR:
+            missed = int((b - last) // BAR) - 1
+            gap = {"from": _iso(last + BAR), "to": _iso(b), "missed": missed}
+            self.store.append_event("downtime", **gap)
+            self.state["downtime"].append(gap)
+            del self.state["downtime"][:-KEEP_DOWNTIME]
+            try:
+                self.feed.prime(now)  # fresh candles, so the wake bar is not seen as stale
+            except MarketDataError:
+                pass  # still offline: the stale check below keeps orders off
+        self._open(b, now)
+
+    def _close(self, t: pd.Timestamp) -> None:
+        if t not in self._opened_here:
+            row = self.state.get("open_row")
+            if row is not None and _parse(row["t"]) == t:
+                self.feed.restore_open(t, row["rows"])
+        self.feed.close_bar(t)
+        self.loop.on_bar_close(t)
+        self.state["last_closed"] = _iso(t)
+        self.state["last_check"] = _iso(self._now())
+        eq = self.loop.equity_close
+        if math.isfinite(eq):
+            peak = max(float(self.state["peak_equity"]), eq)
+            self.state["peak_equity"] = peak
+            self.state["max_drawdown"] = max(float(self.state["max_drawdown"]), 1 - eq / peak)
+            self.state["equity_series"][t.strftime("%Y-%m-%d")] = eq
+        days = self.loop.loss_limit_days
+        for d in days[int(self.state["loss_limit_logged"]):]:
+            self.store.append_event("loss_limit", day=_iso(d), bar=_iso(t), equity=_num(eq))
+        self.state["loss_limit_logged"] = len(days)
+        self._save()
+
+    def _open(self, b: pd.Timestamp, now: pd.Timestamp) -> None:
+        loop = self.loop
+        self.feed.wait_open(b)
+        age = self.feed.latest_closed_age_bars(max(now, b))
+        stale = age > STALE_BARS
+        if stale:
+            if self.state["stale_since"] is None:
+                self.state["stale_since"] = _iso(b)
+                self.store.append_event("stale", bar=_iso(b), age_bars=int(age))
+            was_paused, was_flattening = loop.paused, loop.flatten_requested
+            loop.paused = True  # this open only: no orders but a lock or requested flatten
+        else:
+            self.state["stale_since"] = None
+        try:
+            loop.on_bar_open(b)
+        finally:
+            if stale and not (was_flattening and not loop.flatten_requested):
+                loop.paused = was_paused  # (a flatten that completed leaves the loop paused)
+        self._opened_here.add(b)
+        bar = self.feed.bar(b)
+        self.state["open_row"] = {"t": _iso(b), "rows": {
+            s: {"open": _num(r["open"]), "stale": bool(r["stale"])} for s, r in bar.items()}}
+        self.state["last_opened"] = _iso(b)
+        self.state["processed_bars"] = int(self.state["processed_bars"]) + 1
+        self.state["last_check"] = _iso(self._now())
+        if self.state["resume_after_flatten"] and not loop.flatten_requested:
+            self.state["resume_after_flatten"] = False
+            loop.resume()
+            self.store.append_event("command", cmd="resume", applied_after_flatten=True,
+                                    bar=_iso(b))
+        self._log_open_events()
+        self._save()
+
+    def _log_open_events(self) -> None:
+        fills = self.exchange.fills
+        for f in fills[int(self.state["fills_logged"]):]:
+            self.store.append_event("fill", bar=_iso(f.ts), symbol=f.symbol,
+                                    contracts=f.contracts, price=f.price, fee=f.fee)
+        self.state["fills_logged"] = len(fills)
+        last = _parse(self.state["last_target_logged"])
+        for d, w in sorted(self.loop.recorded_targets.items()):
+            if last is None or d > last:
+                self.store.append_event("target", day=_iso(d),
+                                        weights={s: _num(x) for s, x in w.items()})
+                self.state["last_target_logged"] = _iso(d)
+
+    # --- dashboard snapshot ----------------------------------------------
+
+    def build_snapshot(self) -> dict:
+        """Everything the Paper trading view reads, JSON-safe. One place to extend."""
+        now = self._now()
+        st, loop, ex = self.state, self.loop, self.exchange
+        start = self._paper_start()
+        capital = float(st["start_capital"])
+        equity = ex.equity()
+        lo = _parse(st["last_opened"])
+        ex_state = ex.to_state()
+        marks = ex_state["marks"]
+        pos = ex.positions()
+        by_symbol = {}
+        for s, n in pos.items():
+            px = marks.get(s)
+            by_symbol[s] = (n * spec_for(s).size * px / equity
+                            if n and px is not None and equity > 0 else 0.0)
+        day_start = _num(loop.to_state()["day_start"])
+        bars_since = int((now.floor(BAR) - start) // BAR) + 1 if now >= start else 0
+        processed = int(st["processed_bars"])
+        status = "stopped" if self._stopped else ("paused" if loop.paused else "running")
+        stale_since = _parse(st["stale_since"])
+        return {
+            "status": status,
+            "paused": bool(loop.paused),
+            "last_check": st["last_check"],
+            "next_check": _iso(lo + BAR if lo is not None else start),
+            "next_rebalance": _iso(now.normalize() + DAY),
+            "paper_start": _iso(start),
+            "day_n": max(1, (now.normalize() - start.normalize()).days + 1),
+            "equity": _num(equity),
+            "start_capital": capital,
+            "today_return": _num(equity / day_start - 1) if day_start else None,
+            "loss_limit": DAILY_LOSS_LIMIT,
+            "positions": pos,
+            "exposure": sum(abs(x) for x in by_symbol.values()),
+            "exposure_by_symbol": by_symbol,
+            "target": {s: _num(w) for s, w in loop.target.items()},
+            "target_exposure": sum(abs(w) for w in loop.target.values() if _num(w) is not None),
+            "data_stale": stale_since is not None,
+            "stats": {
+                "return": _num(equity / capital - 1),
+                "max_drawdown": _num(st["max_drawdown"]),
+                "fees_paid": _num(ex.fees_paid),
+                "funding_paid": _num(ex.funding_paid),
+                "loss_limit_days": len(loop.loss_limit_days),
+                "uptime_pct": (min(100.0, 100.0 * processed / bars_since)
+                               if bars_since > 0 else None),
+                "processed_bars": processed,
+            },
+            "events": self.store.events(SNAPSHOT_EVENTS),
+            "needs_you": self._needs_you(now, status, stale_since),
+            "funding_available": {s: bool(self.feed.funding_available.get(s, False))
+                                  for s in self.feed.symbols},
+            "equity_series": [{"date": d, "equity": _num(v)}
+                              for d, v in sorted(st["equity_series"].items())],
+        }
+
+    def _needs_you(self, now: pd.Timestamp, status: str,
+                   stale_since: pd.Timestamp | None) -> list[dict]:
+        out = []
+        if status == "stopped":
+            out.append({"kind": "stopped",
+                        "text": "Bot stopped. Restart it from the Mac (Terminal or launchd)."})
+        recent = [g for g in self.state["downtime"] if now - _parse(g["to"]) <= DAY]
+        if recent:
+            n = sum(int(g["missed"]) for g in recent)
+            last = recent[-1]
+            out.append({"kind": "downtime",
+                        "text": f"Missed {n} checks in the last 24 h (latest gap "
+                                f"{_parse(last['from']):%H:%M} to {_parse(last['to']):%H:%M} UTC)."})
+        if stale_since is not None and now - stale_since >= pd.Timedelta(
+                minutes=STALE_ALERT_MINUTES):
+            mins = int((now - stale_since).total_seconds() // 60)
+            out.append({"kind": "stale",
+                        "text": f"Data stale for {mins} minutes: no new Coinbase candles, "
+                                "so no orders are placed."})
+        days = self.loop.loss_limit_days
+        if days and days[-1] == now.normalize():
+            out.append({"kind": "loss_limit",
+                        "text": f"Daily {DAILY_LOSS_LIMIT:.0%} loss limit hit today. The book "
+                                "stays flat until the next 00:00 UTC target."})
+        return out

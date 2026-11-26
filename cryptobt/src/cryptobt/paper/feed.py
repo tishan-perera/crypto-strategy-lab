@@ -199,6 +199,19 @@ class LiveFeed:
             self._opened.add(t)
         self._fetch_funding(t)
 
+    def restore_open(self, t, rows: dict[str, dict]) -> None:
+        """After a restart: re-install bar t's open half (``open`` and ``stale`` per symbol, as
+        ``bar(t)`` gave them before the restart) so ``close_bar(t)`` keeps the open the loop
+        filled at, and keeps a missed open stale in the stored row."""
+        t = _utc(t)
+        for s in self.symbols:
+            r = rows.get(s) or {}
+            o = r.get("open")
+            o = float(o) if _finite(o) else math.nan
+            self._rows[s][t] = {"open": o, "stale": bool(r.get("stale", not _finite(o)))}
+        self._closed.discard(t)
+        self._opened.add(t)
+
     def close_bar(self, t) -> None:
         """Fetch bar t's final candle (retrying a MarketDataError CLOSE_RETRIES times),
         store the full row and append it to the store."""
