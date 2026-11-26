@@ -16,7 +16,8 @@ from synthetic import make_bars, make_funding
 
 DAYS = {"1D": 800, "1h": 800, "15min": 120}  # 15min shortened for runtime
 BARS_PER_DAY = {"1D": 1, "1h": 24, "15min": 96}
-EXPECTED_STRATEGIES = {"buyhold_btc", "ma_btc", "s1_hp_trend", "s5_funding"}  # later tasks extend this set
+EXPECTED_STRATEGIES = {"buyhold_btc", "ma_btc", "s1_hp_trend", "s5_funding",
+                       "s4_pairs_eth_btc", "s4_pairs_sol_btc", "s4_pairs_xrp_btc"}  # later tasks extend this set
 
 
 def _scramble_future_bars(df: pd.DataFrame, t: pd.Timestamp, rng: np.random.Generator, bar_vol: float) -> pd.DataFrame:
