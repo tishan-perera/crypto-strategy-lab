@@ -193,3 +193,75 @@ def test_frozen_manifest_returns_verified_manifest(tmp_path):
     import pytest as _pytest
     with _pytest.raises(FreezeTampered):
         g.frozen_manifest()
+
+
+# ---- fix round 1: code must still be the frozen code when the holdout opens ----
+
+class _Git:
+    def __init__(self, commit="abc123", dirty=False):
+        self.commit, self.dirty = commit, dirty
+
+    def __call__(self):
+        return self.commit, self.dirty
+
+
+def test_first_open_refused_on_dirty_worktree(tmp_path):
+    from cryptobt.evaluate.holdout import DirtyWorktree
+    git = _Git()
+    g = HoldoutGuard(tmp_path / "state", git_info=git)
+    g.freeze(MANIFEST)
+    git.dirty = True
+    with pytest.raises(DirtyWorktree):
+        g.open()
+    assert not g.is_open
+
+
+def test_first_open_refused_when_commit_changed(tmp_path):
+    from cryptobt.evaluate.holdout import CodeChanged
+    git = _Git()
+    g = HoldoutGuard(tmp_path / "state", git_info=git)
+    g.freeze(MANIFEST)
+    git.commit = "def456"
+    with pytest.raises(CodeChanged, match="abc123"):
+        g.open()
+    assert not g.is_open
+
+
+def test_rerun_allows_new_commit_and_records_it(tmp_path):
+    git = _Git()
+    g = HoldoutGuard(tmp_path / "state", git_info=git)
+    g.freeze(MANIFEST)
+    g.open()
+    git.commit = "fix999"
+    g.open(rerun_reason="fixed sizing bug")
+    rec = json.loads((tmp_path / "state" / "holdout_opened.json").read_text())
+    assert rec["reruns"][-1]["commit"] == "fix999"
+    assert rec["reruns"][-1]["reason"] == "fixed sizing bug"
+
+
+def test_rerun_refused_on_dirty_worktree(tmp_path):
+    from cryptobt.evaluate.holdout import DirtyWorktree
+    git = _Git()
+    g = HoldoutGuard(tmp_path / "state", git_info=git)
+    g.freeze(MANIFEST)
+    g.open()
+    git.dirty = True
+    with pytest.raises(DirtyWorktree):
+        g.open(rerun_reason="fixed sizing bug")
+    rec = json.loads((tmp_path / "state" / "holdout_opened.json").read_text())
+    assert rec["reruns"] == []
+
+
+def test_messages_point_at_cli(tmp_path):
+    from cryptobt.evaluate.holdout import DirtyWorktree
+    with pytest.raises(HoldoutNotFrozen, match="python -m cryptobt freeze"):
+        make_guard(tmp_path).open()
+    with pytest.raises(DirtyWorktree, match="must be gitignored"):
+        make_guard(tmp_path, dirty=True).freeze(MANIFEST)
+
+
+def test_is_frozen(tmp_path):
+    g = make_guard(tmp_path)
+    assert not g.is_frozen
+    g.freeze(MANIFEST)
+    assert g.is_frozen

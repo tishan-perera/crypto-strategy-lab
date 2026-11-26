@@ -5,6 +5,8 @@ import argparse
 import sys
 from pathlib import Path
 
+import requests
+
 from cryptobt import pipeline
 from cryptobt.evaluate.holdout import (
     DirtyWorktree,
@@ -14,7 +16,8 @@ from cryptobt.evaluate.holdout import (
 )
 
 _EXPECTED = (pipeline.PipelineError, pipeline.HoldoutNotOpen, HoldoutAlreadyOpened, HoldoutNotFrozen,
-             FreezeTampered, DirtyWorktree, ValueError, FileNotFoundError)
+             FreezeTampered, DirtyWorktree, ValueError, FileNotFoundError, RuntimeError,
+             requests.RequestException)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -31,9 +34,11 @@ def _parser() -> argparse.ArgumentParser:
     s = sub.add_parser("select", parents=[common], help="choose a logged variant for validation")
     s.add_argument("--strategy", required=True)
     s.add_argument("--variant-id", type=int, required=True)
+    s.add_argument("--rerun-reason")
     v = sub.add_parser("validate", parents=[common], help="apply the validation kill gate")
     v.add_argument("--rerun-reason")
-    sub.add_parser("combine", parents=[common], help="fit Kakushadze-Yu weights on survivors")
+    c = sub.add_parser("combine", parents=[common], help="fit Kakushadze-Yu weights on survivors")
+    c.add_argument("--rerun-reason")
     sub.add_parser("freeze", parents=[common], help="freeze the selection before the holdout")
     h = sub.add_parser("holdout", parents=[common], help="open the holdout and apply the pass bar")
     h.add_argument("--rerun-reason")
@@ -49,6 +54,9 @@ def _fmt(metrics: dict) -> str:
 def main(argv: list[str] | None = None, git_info=None) -> int:
     args = _parser().parse_args(argv)
     root = Path(getattr(args, "root", "."))  # --root may come before or after the command
+    warning = pipeline.root_warning(root)
+    if warning:
+        print(warning, file=sys.stderr)
     try:
         if args.cmd == "download":
             pipeline.download(root)
@@ -58,7 +66,7 @@ def main(argv: list[str] | None = None, git_info=None) -> int:
             print(f"{args.strategy}: {_fmt(metrics)}")
             print(f"variant id: {vid}")
         elif args.cmd == "select":
-            entry = pipeline.select(root, args.strategy, args.variant_id)
+            entry = pipeline.select(root, args.strategy, args.variant_id, args.rerun_reason)
             print(f"selected {args.strategy} variant {entry['variant_id']}: {entry['params']}")
         elif args.cmd == "validate":
             gates = pipeline.validate(root, args.rerun_reason, git_info=git_info)
@@ -66,7 +74,7 @@ def main(argv: list[str] | None = None, git_info=None) -> int:
                 print(f"{name}: {'validated' if g.passed else 'killed_at_validation'}")
             print(f"report: {root / 'reports' / 'validation' / 'report.html'}")
         elif args.cmd == "combine":
-            comb = pipeline.combine(root)
+            comb = pipeline.combine(root, args.rerun_reason)
             if comb["status"] == "fitted":
                 for k, w in comb["weights"].items():
                     print(f"{k}: {w:.3f}")

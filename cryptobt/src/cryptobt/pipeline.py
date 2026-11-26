@@ -49,6 +49,7 @@ COMBINATION = "combination"
 DEV_VAL = Period("development+validation", DEV.start, VALIDATION.end)
 DECIDED = ("validated", "killed_at_validation")
 DATA_START = pd.Timestamp("2021-01-01", tz="UTC")
+PROJECT_DIR = Path(__file__).resolve().parents[2]  # cryptobt/, whose .gitignore covers state/
 
 COINBASE = "https://api.coinbase.com/api/v3/brokerage"
 BASIS_SINCE = pd.Timestamp("2025-07-01", tz="UTC")
@@ -338,8 +339,36 @@ def develop(root: Path, name: str, params: dict) -> tuple[int, dict]:
     return log.count(name) - 1, metrics
 
 
-def select(root: Path, name: str, variant_id: int) -> dict:
+def root_warning(root: Path) -> str | None:
+    """A warning when ``root`` is not the project folder, whose .gitignore covers
+    state/, reports/ and data_cache/ (untracked state elsewhere dirties the worktree)."""
+    if Path(root).resolve() == PROJECT_DIR:
+        return None
+    return (f"warning: --root {root} is not the project folder {PROJECT_DIR}; its state/, reports/ and "
+            "data_cache/ are not covered by the project .gitignore and may make the git worktree dirty")
+
+
+def _refuse_if_frozen(guard: HoldoutGuard, reason: str, step: str) -> None:
+    if guard.is_frozen and not reason:
+        raise PipelineError(f"frozen: {step} after the freeze is refused; pass --rerun-reason to log a bug-fix re-run")
+
+
+def _rerun_entry(stage: str, reason: str) -> dict:
+    return {"at": _now(), "stage": stage, "reason": reason}
+
+
+def _check_combination(sel: dict, survivors: list[str]) -> None:
+    """The combination's non-zero weights must all name current survivors."""
+    weights = (sel.get("_combination") or {}).get("weights") or {}
+    stale = sorted(k for k, w in weights.items() if w and k not in survivors)
+    if stale:
+        raise PipelineError(f"combination weights name non-survivors ({', '.join(stale)}); re-run combine")
+
+
+def select(root: Path, name: str, variant_id: int, rerun_reason: str | None = None) -> dict:
     p = Paths(Path(root))
+    reason = (rerun_reason or "").strip()
+    _refuse_if_frozen(_guard(p, None), reason, "select")
     rows = VariantLog(p.variants).rows(name)
     if not 0 <= variant_id < len(rows):
         raise PipelineError(f"{name} has no variant {variant_id} ({len(rows)} logged)")
@@ -348,6 +377,8 @@ def select(root: Path, name: str, variant_id: int) -> dict:
         raise PipelineError(f"{name} is already {sel[name]['status']}; its selection is locked")
     entry = {"params": rows[variant_id]["params"], "variant_id": variant_id, "status": "selected"}
     _build(name, entry["params"])  # fail now, not at validation, if params are unusable
+    if reason:
+        entry["reruns"] = sel.get(name, {}).get("reruns", []) + [_rerun_entry("select", reason)]
     sel[name] = entry
     _write_json(p.selected, sel)
     return entry
@@ -356,31 +387,37 @@ def select(root: Path, name: str, variant_id: int) -> dict:
 def validate(root: Path, rerun_reason: str | None = None, git_info: GitInfo = None) -> dict[str, GateResult]:
     """Run selected strategies and both baselines on VALIDATION and apply the kill gate."""
     p = Paths(Path(root))
+    guard = _guard(p, git_info)
+    reason = (rerun_reason or "").strip()
+    _refuse_if_frozen(guard, reason, "validate")
     sel = _load_selected(p)
     names = _strategy_names(sel)
     if not names:
         raise PipelineError("nothing selected; run select first")
-    reason = (rerun_reason or "").strip()
-    decided = [n for n in names if sel[n].get("status") in DECIDED]
-    if decided and not reason:
-        raise PipelineError(
-            f"already validated: {', '.join(decided)}. Re-validation is refused; "
-            "pass --rerun-reason to log a bug-fix re-run")
+    validated = [n for n in names if sel[n].get("status") == "validated"]
+    killed = [n for n in names if sel[n].get("status") == "killed_at_validation"]
+    if (validated or killed) and not reason:
+        parts = []
+        if validated:
+            parts.append(f"already validated: {', '.join(validated)}")
+        if killed:
+            parts.append(f"already killed at validation: {', '.join(killed)}")
+        raise PipelineError("; ".join(parts) + ". Re-validation is refused; pass --rerun-reason to log a bug-fix re-run")
 
-    guard = _guard(p, git_info)
     log = VariantLog(p.variants)
     gates: dict[str, GateResult] = {}
     rows, equity, dd = [], {}, {}
     devval: dict[str, pd.Series] = {}
     for n in names:
+        was_decided = sel[n].get("status") in DECIDED
         full = evaluate(_build(n, sel[n]["params"]), DEV_VAL, _one_x(), guard, p.cache)
         val = slice_result(full, VALIDATION)
         gate = validation_gate(val)
         gates[n] = gate
         sel[n]["status"] = "validated" if gate.passed else "killed_at_validation"
         sel[n]["validation"] = {"checks": gate.checks, "values": gate.values}
-        if reason:
-            sel[n].setdefault("reruns", []).append({"at": _now(), "stage": "validation", "reason": reason})
+        if reason and was_decided:
+            sel[n].setdefault("reruns", []).append(_rerun_entry("validation", reason))
         if gate.passed:
             devval[n] = daily_returns(full.returns)
         rows.append(_row(n, val, gate.label, log.count(n)))
@@ -390,6 +427,7 @@ def validate(root: Path, rerun_reason: str | None = None, git_info: GitInfo = No
         rows.append(_row(b, val, "baseline", None))
         equity[b], dd[b] = val.equity, _drawdown(val.equity)
 
+    sel.pop("_combination", None)  # any earlier fit is stale now; combine must run again
     pd.DataFrame(devval).to_csv(p.devval, index_label="date")
     _write_json(p.selected, sel)
     notes = _common_notes(p)
@@ -399,9 +437,11 @@ def validate(root: Path, rerun_reason: str | None = None, git_info: GitInfo = No
     return gates
 
 
-def combine(root: Path) -> dict:
+def combine(root: Path, rerun_reason: str | None = None) -> dict:
     """Fit Kakushadze-Yu weights on survivors' DEV+VALIDATION daily returns."""
     p = Paths(Path(root))
+    reason = (rerun_reason or "").strip()
+    _refuse_if_frozen(_guard(p, None), reason, "combine")
     sel = _load_selected(p)
     names = _strategy_names(sel)
     pending = [n for n in names if sel[n].get("status") not in DECIDED]
@@ -422,12 +462,15 @@ def combine(root: Path) -> dict:
                     "weights": weights}
         else:
             comb = {"status": "fitted", "weights": weights, "fit_period": DEV_VAL.name}
+    if reason:
+        comb["rerun_reason"] = reason
     sel["_combination"] = comb
     _write_json(p.selected, sel)
     return comb
 
 
 def freeze(root: Path, git_info: GitInfo = None) -> str:
+    """Freeze selected.json plus a snapshot of each strategy's trial count and Sharpes."""
     p = Paths(Path(root))
     if config.PLACEHOLDER_FEES:
         raise PipelineError("replace placeholder Coinbase fees in config.py first")
@@ -438,18 +481,31 @@ def freeze(root: Path, git_info: GitInfo = None) -> str:
         raise PipelineError("run validate first")
     if "_combination" not in sel:
         raise PipelineError("run combine first")
-    return _guard(p, git_info).freeze(sel)
+    _check_combination(sel, [n for n in names if sel[n]["status"] == "validated"])
+    log = VariantLog(p.variants)
+    manifest = dict(sel)
+    manifest["_trials"] = {n: {"n_trials": log.count(n), "sharpes": log.sharpes(n)} for n in names}
+    return _guard(p, git_info).freeze(manifest)
 
 
 def holdout(root: Path, rerun_reason: str | None = None, git_info: GitInfo = None) -> dict[str, dict]:
-    """Open the holdout once and apply the pass bar to the frozen survivors."""
+    """Open the holdout once and apply the pass bar to the frozen survivors.
+
+    Every check that can fail predictably runs before the guard opens the holdout.
+    """
     p = Paths(Path(root))
     guard = _guard(p, git_info)
-    guard.open(rerun_reason)
     manifest = guard.frozen_manifest()  # the frozen selection, not the live selected.json
-    log = VariantLog(p.variants)
-    costs = [_one_x(), _two_x(), _maker()]
+    survivors = [n for n in _strategy_names(manifest) if manifest[n].get("status") == "validated"]
+    strategies = {n: _build(n, manifest[n]["params"]) for n in survivors}
+    _check_combination(manifest, survivors)
+    trials = manifest.get("_trials", {})
+    no_snapshot = [n for n in survivors if n not in trials]
+    if no_snapshot:
+        raise PipelineError(f"frozen manifest has no trial snapshot for {', '.join(no_snapshot)}")
+    guard.open(rerun_reason)  # also checks the worktree is clean and HEAD is the frozen commit
 
+    costs = [_one_x(), _two_x(), _maker()]
     base: dict[str, list[BacktestResult]] = {
         b: evaluate_many(REGISTRY[b](), HOLDOUT, costs, guard, p.cache) for b in BASELINES}
     bh, ma = base["buyhold_btc"][0], base["ma_btc"][0]
@@ -457,15 +513,14 @@ def holdout(root: Path, rerun_reason: str | None = None, git_info: GitInfo = Non
     verdicts: dict[str, dict] = {}
     rows, equity, dd = [], {}, {}
     maker_notes = []
-    survivors = [n for n in _strategy_names(manifest) if manifest[n].get("status") == "validated"]
     daily = {"h1": {}, "h2": {}, "mk": {}, "dv": {}}
-    for n in survivors:
-        strat = _build(n, manifest[n]["params"])
+    for n, strat in strategies.items():
+        n_trials, sharpes = int(trials[n]["n_trials"]), list(trials[n]["sharpes"])
         h1, h2, mk = evaluate_many(strat, HOLDOUT, costs, guard, p.cache)
         dv = evaluate(strat, DEV_VAL, _one_x(), guard, p.cache)
-        gate = pass_bar(h1, h2, dv, bh, ma, log.count(n), log.sharpes(n))
+        gate = pass_bar(h1, h2, dv, bh, ma, n_trials, sharpes)
         verdicts[n] = {"label": gate.label, "passed": gate.passed, "checks": gate.checks, "values": gate.values}
-        rows.append(_row(n, h1, gate.label, log.count(n), h2, gate.values["deflated_sharpe"]))
+        rows.append(_row(n, h1, gate.label, n_trials, h2, gate.values["deflated_sharpe"]))
         equity[n], dd[n] = h1.equity, _drawdown(h1.equity)
         maker_notes.append((n, mk))
         for key, res in (("h1", h1), ("h2", h2), ("mk", mk), ("dv", dv)):
@@ -474,12 +529,9 @@ def holdout(root: Path, rerun_reason: str | None = None, git_info: GitInfo = Non
     comb = manifest.get("_combination", {})
     weights = pd.Series(comb.get("weights", {}), dtype=float)
     if comb.get("status") == "fitted" and (weights != 0).any():
-        missing = [k for k in weights.index[weights != 0] if k not in survivors]
-        if missing:
-            raise PipelineError(f"combination weights name non-survivors: {', '.join(missing)}")
         c = {k: _synthetic_result(combine_returns(pd.DataFrame(v), weights)) for k, v in daily.items()}
-        n_trials = sum(log.count(n) for n in survivors)
-        trial_sharpes = [s for n in survivors for s in log.sharpes(n)]
+        n_trials = sum(int(trials[n]["n_trials"]) for n in survivors)
+        trial_sharpes = [s for n in survivors for s in trials[n]["sharpes"]]
         gate = pass_bar(c["h1"], c["h2"], c["dv"], bh, ma, n_trials, trial_sharpes)
         verdicts[COMBINATION] = {"label": gate.label, "passed": gate.passed, "checks": gate.checks,
                                  "values": gate.values, "weights": comb["weights"]}
@@ -497,13 +549,16 @@ def holdout(root: Path, rerun_reason: str | None = None, git_info: GitInfo = Non
 
     _write_json(p.verdicts, verdicts)
     notes = _common_notes(p)
+    if COMBINATION in verdicts:
+        notes.append("The combination rebalances daily between strategies at fixed weights; "
+                     "that rebalancing is not charged.")
+    else:
+        notes.append(f"No combination was run ({comb.get('reason', 'not fitted')}).")
     for n, mk in maker_notes:
         notes.append(
             f"Maker-fee scenario ({config.MAKER_FEE_BPS:g}/{config.SLIPPAGE_BPS:g} bps, not used by the gates): "
             f"{n} total return {total_return(mk.returns) * 100:.1f}%, "
             f"Sharpe {sharpe(mk.returns, BARS_PER_YEAR[mk.freq]):.2f}.")
-    if COMBINATION not in verdicts:
-        notes.append(f"No combination was run ({comb.get('reason', 'not fitted')}).")
     write_report(ReportData("holdout", rows, equity, dd, notes, rerun_label=guard.rerun_label),
                  p.report_dir("holdout"))
     return verdicts

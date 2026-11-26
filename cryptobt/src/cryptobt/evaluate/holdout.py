@@ -30,6 +30,13 @@ class DirtyWorktree(RuntimeError):
     pass
 
 
+class CodeChanged(RuntimeError):
+    """HEAD is not the commit recorded at freeze time."""
+
+
+_DIRTY_HINT = ("state/, reports/ and data_cache/ must be gitignored, run from the cryptobt/ folder")
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -98,6 +105,10 @@ class HoldoutGuard:
         return self._opened.exists()
 
     @property
+    def is_frozen(self) -> bool:
+        return self._freeze.exists()
+
+    @property
     def rerun_label(self) -> str | None:
         if not self._opened.exists():
             return None
@@ -107,7 +118,7 @@ class HoldoutGuard:
     def freeze(self, manifest: dict) -> str:
         commit, dirty = self._git_info()
         if dirty:
-            raise DirtyWorktree("refusing to freeze: git worktree has uncommitted changes")
+            raise DirtyWorktree(f"refusing to freeze: git worktree has uncommitted changes ({_DIRTY_HINT})")
         if self._opened.exists():
             raise HoldoutAlreadyOpened("cannot re-freeze after the holdout was opened")
         digest = _manifest_hash(manifest)
@@ -124,7 +135,7 @@ class HoldoutGuard:
 
     def _verify_freeze(self) -> str:
         if not self._freeze.exists() or not self._freeze_hash.exists():
-            raise HoldoutNotFrozen("no freeze recorded; call freeze() first")
+            raise HoldoutNotFrozen("no freeze recorded; run `python -m cryptobt freeze` first")
         try:
             data = json.loads(self._freeze.read_text())
             stored = data["sha256"]
@@ -143,7 +154,18 @@ class HoldoutGuard:
         return json.loads(self._freeze.read_text())["manifest"]
 
     def open(self, rerun_reason: str | None = None) -> Period:
+        """Open the holdout. The worktree must be clean; the first open also requires
+        HEAD to be the frozen commit. A re-run (non-empty reason) may run newer code,
+        and its commit is recorded."""
         freeze_sha = self._verify_freeze()
+        commit, dirty = self._git_info()
+        if dirty:
+            raise DirtyWorktree(f"refusing to open the holdout: git worktree has uncommitted changes ({_DIRTY_HINT})")
+        frozen_commit = json.loads(self._freeze.read_text()).get("commit")
+        if not self._opened.exists() and commit != frozen_commit:
+            raise CodeChanged(
+                f"refusing to open the holdout: HEAD is {commit} but the freeze recorded {frozen_commit}; "
+                "check out the frozen commit")
         first = json.dumps(
             {"opened_at": _now(), "freeze_sha256": freeze_sha, "reruns": []}, indent=2
         )
@@ -160,6 +182,6 @@ class HoldoutGuard:
         rec = json.loads(self._opened.read_text())
         if rec.get("freeze_sha256") != freeze_sha:
             raise FreezeTampered("freeze changed since the holdout was first opened")
-        rec.setdefault("reruns", []).append({"at": _now(), "reason": rerun_reason.strip()})
+        rec.setdefault("reruns", []).append({"at": _now(), "reason": rerun_reason.strip(), "commit": commit})
         _atomic_write(self._opened, json.dumps(rec, indent=2))
         return HOLDOUT

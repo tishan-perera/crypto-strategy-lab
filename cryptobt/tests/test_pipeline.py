@@ -134,6 +134,15 @@ def test_full_pipeline_on_synthetic(root, monkeypatch, capsys):
     assert run(root, "freeze") == 0
     assert (root / "state" / "freeze.json").exists()
 
+    frozen = json.loads((root / "state" / "freeze.json").read_text())["manifest"]
+    snap = frozen["_trials"]
+    assert snap[survivors[0]]["n_trials"] == 1 and len(snap[survivors[0]]["sharpes"]) == 1
+    # padding variants.jsonl after the freeze must not change the trial count used
+    with (root / "state" / "variants.jsonl").open("a") as f:
+        for _ in range(5):
+            f.write(json.dumps({"strategy": survivors[0], "params": {}, "period": "development",
+                                "metrics": {"sharpe": 0.0}}) + "\n")
+
     assert run(root, "holdout") == 0
     report = root / "reports" / "holdout" / "report.html"
     assert report.exists()
@@ -148,6 +157,8 @@ def test_full_pipeline_on_synthetic(root, monkeypatch, capsys):
     assert "Rebalancing back to target weights each bar is not charged" in html
     assert f"Fees are {config.TAKER_FEE_BPS:g}/{config.SLIPPAGE_BPS:g} bps." in html
     assert "Maker-fee scenario" in html
+    assert "The combination rebalances daily between strategies at fixed weights; that rebalancing is not charged." in html
+    assert verdicts[survivors[0]]["values"]["n_trials"] == 1
     assert "re-run" not in html.lower()
 
     # opening again needs a reason, which then labels the report
@@ -348,7 +359,8 @@ def test_dirty_worktree_freeze_refused(root, monkeypatch, capsys):
         "_combination": {"status": "skipped", "reason": "no survivors"}}))
     rc = main(["--root", str(root), "freeze"], git_info=lambda: ("abc", True))
     assert rc == 1
-    assert "uncommitted" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "uncommitted" in err and "must be gitignored" in err
 
 
 def test_holdout_uses_frozen_manifest_not_live_selection(root, monkeypatch):
@@ -391,3 +403,126 @@ def test_runtime_dirs_gitignored():
 def test_root_option_after_command(root, capsys):
     assert main(["develop", "--root", str(root), "--strategy", "s1_hp_trend", "--param", "window=30"]) == 0
     assert (root / "state" / "variants.jsonl").exists()
+
+
+# ---------------------------------------------------------------- fix round 1
+
+def _write_sel(root: Path, sel: dict) -> None:
+    (root / "state").mkdir(exist_ok=True)
+    (root / "state" / "selected.json").write_text(json.dumps(sel))
+
+
+def test_validate_drops_stale_combination(root):
+    assert run(root, "develop", "--strategy", "s1_hp_trend", "--param", "window=30") == 0
+    assert run(root, "select", "--strategy", "s1_hp_trend", "--variant-id", "0") == 0
+    assert run(root, "validate") == 0
+    assert run(root, "combine") == 0
+    assert "_combination" in selected(root)
+    assert run(root, "validate", "--rerun-reason", "fixed a bug") == 0
+    assert "_combination" not in selected(root)
+
+
+def test_freeze_refuses_combination_naming_non_survivor(root, monkeypatch, capsys):
+    monkeypatch.setattr(config, "PLACEHOLDER_FEES", False)
+    _write_sel(root, {
+        "s1_hp_trend": {"params": {"window": 30}, "variant_id": 0, "status": "killed_at_validation"},
+        "_combination": {"status": "fitted", "weights": {"s1_hp_trend": 1.0}}})
+    assert run(root, "freeze") == 1
+    assert "re-run combine" in capsys.readouterr().err
+    assert not (root / "state" / "freeze.json").exists()
+
+
+def test_holdout_checks_run_before_open(root, capsys):
+    guard = HoldoutGuard(root / "state", git_info=fake_git)
+    guard.freeze({"nope": {"params": {}, "variant_id": 0, "status": "validated"},
+                  "_combination": {"status": "skipped", "reason": "x"}})
+    assert run(root, "holdout") == 1
+    assert "unknown strategy" in capsys.readouterr().err
+    assert not guard.is_open
+
+    guard2 = HoldoutGuard(root / "state2", git_info=fake_git)
+    guard2.freeze({"s1_hp_trend": {"params": {"window": 30}, "variant_id": 0, "status": "killed_at_validation"},
+                   "_combination": {"status": "fitted", "weights": {"s1_hp_trend": 1.0}}})
+    import shutil
+    shutil.rmtree(root / "state")
+    (root / "state2").rename(root / "state")
+    assert run(root, "holdout") == 1
+    assert "re-run combine" in capsys.readouterr().err
+    assert not (root / "state" / "holdout_opened.json").exists()
+
+
+def test_holdout_refused_when_code_changed_since_freeze(root, monkeypatch, capsys):
+    monkeypatch.setattr(config, "PLACEHOLDER_FEES", False)
+    _write_sel(root, {
+        "s1_hp_trend": {"params": {"window": 30}, "variant_id": 0, "status": "killed_at_validation"},
+        "_combination": {"status": "skipped", "reason": "no survivors"}})
+    assert run(root, "freeze") == 0
+    rc = main(["--root", str(root), "holdout"], git_info=lambda: ("other-commit", False))
+    assert rc == 1
+    assert "abc123" in capsys.readouterr().err
+    assert not (root / "state" / "holdout_opened.json").exists()
+
+
+def test_frozen_blocks_validate_select_combine(root, monkeypatch, capsys):
+    monkeypatch.setattr(config, "PLACEHOLDER_FEES", False)
+    assert run(root, "develop", "--strategy", "s1_hp_trend", "--param", "window=30") == 0
+    assert run(root, "select", "--strategy", "s1_hp_trend", "--variant-id", "0") == 0
+    assert run(root, "validate") == 0
+    assert run(root, "combine") == 0
+    assert run(root, "freeze") == 0
+    capsys.readouterr()
+    for args in (["validate"], ["combine"], ["select", "--strategy", "s1_hp_trend", "--variant-id", "0"]):
+        assert run(root, *args) == 1
+        assert "frozen" in capsys.readouterr().err
+    assert run(root, "validate", "--rerun-reason", "post-freeze loader fix") == 0
+    assert "post-freeze loader fix" in (root / "reports" / "validation" / "report.html").read_text()
+    assert run(root, "combine", "--rerun-reason", "post-freeze loader fix") == 0
+
+
+def test_reruns_only_logged_for_decided(root):
+    assert run(root, "develop", "--strategy", "s1_hp_trend", "--param", "window=30") == 0
+    assert run(root, "select", "--strategy", "s1_hp_trend", "--variant-id", "0") == 0
+    assert run(root, "validate") == 0
+    assert run(root, "develop", "--strategy", "ma_btc", "--param", "fast=5", "--param", "slow=20") == 0
+    assert run(root, "select", "--strategy", "ma_btc", "--variant-id", "0") == 0
+    assert run(root, "validate", "--rerun-reason", "fix") == 0
+    sel = selected(root)
+    assert len(sel["s1_hp_trend"]["reruns"]) == 1
+    assert "reruns" not in sel["ma_btc"]
+
+
+def test_refusal_names_killed_strategies(root, capsys):
+    _write_sel(root, {
+        "s1_hp_trend": {"params": {"window": 30}, "variant_id": 0, "status": "killed_at_validation"}})
+    assert run(root, "validate") == 1
+    assert "already killed at validation: s1_hp_trend" in capsys.readouterr().err
+
+
+def test_root_outside_project_warns(root, capsys):
+    assert run(root, "develop", "--strategy", "s1_hp_trend", "--param", "window=30") == 0
+    assert "not covered by the project .gitignore" in capsys.readouterr().err
+    project = Path(pipeline.__file__).resolve().parents[2]
+    assert pipeline.root_warning(project) is None
+    assert pipeline.root_warning(root) is not None
+
+
+def test_cli_reports_request_and_runtime_errors(root, monkeypatch, capsys):
+    import requests
+    from cryptobt import __main__ as cli
+
+    def boom(_root):
+        raise requests.ConnectionError("offline")
+
+    monkeypatch.setattr(cli.pipeline, "download", boom)
+    assert run(root, "download") == 1
+    assert "offline" in capsys.readouterr().err
+
+    def git_fail():
+        raise RuntimeError("holdout guard needs a git repository")
+
+    monkeypatch.setattr(config, "PLACEHOLDER_FEES", False)
+    _write_sel(root, {
+        "s1_hp_trend": {"params": {}, "variant_id": 0, "status": "killed_at_validation"},
+        "_combination": {"status": "skipped", "reason": "no survivors"}})
+    assert main(["--root", str(root), "freeze"], git_info=git_fail) == 1
+    assert "git repository" in capsys.readouterr().err
