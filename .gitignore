@@ -1,2 +1,4 @@
 .superpowers/
 .DS_Store
+.venv/
+.uv-python/
