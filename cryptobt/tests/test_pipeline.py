@@ -160,6 +160,8 @@ def test_full_pipeline_on_synthetic(root, monkeypatch, capsys):
     assert "Maker-fee scenario" in html
     assert "The combination rebalances daily between strategies at fixed weights; that rebalancing is not charged." in html
     assert verdicts[survivors[0]]["values"]["n_trials"] == 1
+    assert verdicts["combination"]["values"]["n_trials"] == len(TEST_STRATS)  # every logged variant
+    assert "Variants tried and the deflated Sharpe pool each strategy family" in html
     assert "re-run" not in html.lower()
 
     # opening again needs a reason, which then labels the report
@@ -616,3 +618,34 @@ def test_buyhold_baseline_pays_no_funding_ma_does(root):
     assert getattr(ma, "pays_funding", True) is True
     res = pipeline.evaluate(ma, VALIDATION, pipeline._one_x(), guard, root / "data_cache")
     assert (res.funding != 0.0).any()
+
+
+def _log_variants(root: Path, counts: dict[str, list[float]]) -> None:
+    (root / "state").mkdir(exist_ok=True)
+    with (root / "state" / "variants.jsonl").open("a") as f:
+        for name, sharpes in counts.items():
+            for s in sharpes:
+                f.write(json.dumps({"strategy": name, "params": {}, "period": "development",
+                                    "metrics": {"sharpe": s}}) + "\n")
+
+
+def test_freeze_snapshot_pools_trials_by_family(root, monkeypatch):
+    """I3: every s4_pairs_* variant counts for each pairs survivor; the combination
+    snapshot counts every logged variant of every strategy."""
+    monkeypatch.setattr(config, "PLACEHOLDER_FEES", False)
+    _log_variants(root, {"s4_pairs_sol_btc": [0.1, 0.2], "s4_pairs_xrp_btc": [0.3, 0.4, 0.5],
+                         "s4_pairs_eth_btc": [0.6], "s1_hp_trend": [0.7, 0.8]})
+    _write_sel(root, {
+        "s4_pairs_sol_btc": {"params": {}, "variant_id": 0, "status": "validated"},
+        "s4_pairs_xrp_btc": {"params": {}, "variant_id": 0, "status": "validated"},
+        "s1_hp_trend": {"params": {}, "variant_id": 0, "status": "killed_at_validation"},
+        "_combination": {"status": "skipped", "reason": "x"}})
+    assert run(root, "freeze") == 0
+    trials = json.loads((root / "state" / "freeze.json").read_text())["manifest"]["_trials"]
+    for n in ("s4_pairs_sol_btc", "s4_pairs_xrp_btc"):
+        assert trials[n]["family"] == "s4_pairs"
+        assert trials[n]["n_trials"] == 6
+        assert sorted(trials[n]["sharpes"]) == [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+    assert trials["s1_hp_trend"]["n_trials"] == 2
+    all_ = json.loads((root / "state" / "freeze.json").read_text())["manifest"]["_trials_all"]
+    assert all_["n_trials"] == 8 and len(all_["sharpes"]) == 8

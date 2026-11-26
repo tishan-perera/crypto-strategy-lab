@@ -125,3 +125,17 @@ def test_state_machine_scales_by_beta_and_nan_leg():
     np.testing.assert_allclose(out[1], [-1.0, 0.5])
     np.testing.assert_allclose(out[2], [-1.0, -1.0])  # non-positive beta kept: same-sign legs
     assert np.isnan(out[3]).all()                     # NaN close -> NaN both legs
+
+
+# ---------------------------------------------------------------- strategy families (I3)
+
+def test_family_pools_pairs_and_keeps_others_alone():
+    from cryptobt.strategies.base import family
+
+    for tag in ("eth", "sol", "xrp"):
+        assert family(f"s4_pairs_{tag}_btc") == "s4_pairs"
+    for name in ("s1_hp_trend", "s2_knn", "s3_nn_quantile", "s5_funding", "buyhold_btc", "ma_btc"):
+        assert family(name) == name
+    # every registered name maps to a family, and only the pairs share one
+    fams = {family(n) for n in REGISTRY}
+    assert "s4_pairs" in fams and not any(f.startswith("s4_pairs_") for f in fams)

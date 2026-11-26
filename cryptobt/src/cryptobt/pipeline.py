@@ -43,7 +43,7 @@ from cryptobt.evaluate.gates import GateResult, pass_bar, validation_gate
 from cryptobt.evaluate.holdout import HoldoutGuard
 from cryptobt.report.html import ReportData, StrategyRow, write_report
 from cryptobt.strategies import base as _registers_all  # noqa: F401  (package import registers every strategy)
-from cryptobt.strategies.base import REGISTRY, Strategy, pays_funding
+from cryptobt.strategies.base import REGISTRY, Strategy, family, pays_funding
 
 BASELINES = ("buyhold_btc", "ma_btc")
 COMBINATION = "combination"
@@ -491,6 +491,19 @@ def combine(root: Path, rerun_reason: str | None = None) -> dict:
     return comb
 
 
+def _trial_snapshot(p: Paths, names: Sequence[str]) -> dict:
+    """Deflated-Sharpe trial inputs. ``_trials``: per strategy, pooled over its family
+    (every s4_pairs_* variant counts for each pairs strategy). ``_trials_all``: every
+    logged variant of every strategy (used for the combination)."""
+    rows = VariantLog(p.variants).all_rows()
+    trials = {}
+    for n in names:
+        fam = [r for r in rows if family(str(r.get("strategy"))) == family(n)]
+        trials[n] = {"family": family(n), "n_trials": len(fam), "sharpes": VariantLog.row_sharpes(fam)}
+    return {"_trials": trials,
+            "_trials_all": {"n_trials": len(rows), "sharpes": VariantLog.row_sharpes(rows)}}
+
+
 def freeze(root: Path, git_info: GitInfo = None) -> str:
     """Freeze selected.json plus a snapshot of each strategy's trial count and Sharpes."""
     p = Paths(Path(root))
@@ -504,9 +517,8 @@ def freeze(root: Path, git_info: GitInfo = None) -> str:
     if "_combination" not in sel:
         raise PipelineError("run combine first")
     _check_combination(sel, [n for n in names if sel[n]["status"] == "validated"])
-    log = VariantLog(p.variants)
     manifest = dict(sel)
-    manifest["_trials"] = {n: {"n_trials": log.count(n), "sharpes": log.sharpes(n)} for n in names}
+    manifest.update(_trial_snapshot(p, names))
     return _guard(p, git_info).freeze(manifest)
 
 
@@ -532,6 +544,8 @@ def holdout(root: Path, rerun_reason: str | None = None, git_info: GitInfo = Non
     no_snapshot = [n for n in survivors if n not in trials]
     if no_snapshot:
         raise PipelineError(f"frozen manifest has no trial snapshot for {', '.join(no_snapshot)}")
+    if (manifest.get("_combination") or {}).get("status") == "fitted" and "_trials_all" not in manifest:
+        raise PipelineError("frozen manifest has no all-strategy trial snapshot for the combination; re-run freeze")
     guard.open(rerun_reason)  # also checks the worktree is clean and HEAD is the frozen commit
 
     costs = [_one_x(), _two_x(), _maker()]
@@ -559,8 +573,8 @@ def holdout(root: Path, rerun_reason: str | None = None, git_info: GitInfo = Non
     weights = pd.Series(comb.get("weights", {}), dtype=float)
     if comb.get("status") == "fitted" and (weights != 0).any():
         c = {k: _synthetic_result(combine_returns(pd.DataFrame(v), weights)) for k, v in daily.items()}
-        n_trials = sum(int(trials[n]["n_trials"]) for n in survivors)
-        trial_sharpes = [s for n in survivors for s in trials[n]["sharpes"]]
+        n_trials = int(manifest["_trials_all"]["n_trials"])
+        trial_sharpes = list(manifest["_trials_all"]["sharpes"])
         gate = pass_bar(c["h1"], c["h2"], c["dv"], bh, ma, n_trials, trial_sharpes)
         verdicts[COMBINATION] = {"label": gate.label, "passed": gate.passed, "checks": gate.checks,
                                  "values": gate.values, "weights": comb["weights"]}
@@ -578,6 +592,9 @@ def holdout(root: Path, rerun_reason: str | None = None, git_info: GitInfo = Non
 
     _write_json(p.verdicts, verdicts)
     notes = _common_notes(p)
+    notes.append("Variants tried and the deflated Sharpe pool each strategy family (every s4_pairs_* "
+                 "variant counts for each pairs strategy); the combination counts every logged variant "
+                 f"of every strategy ({int((manifest.get('_trials_all') or {}).get('n_trials', 0))}).")
     if COMBINATION in verdicts:
         notes.append("The combination rebalances daily between strategies at fixed weights; "
                      "that rebalancing is not charged.")

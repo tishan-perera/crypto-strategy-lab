@@ -33,6 +33,20 @@ class Strategy(Protocol):
     def signals(self, bars: dict[str, pd.DataFrame], funding: dict[str, pd.Series]) -> pd.DataFrame: ...
 
 
+# Strategy lines registered once per coin pair. Choosing the pair was part of the search,
+# so their variants are pooled into one family for the deflated-Sharpe trial count.
+PAIR_FAMILIES: tuple[str, ...] = ("s4_pairs",)
+
+
+def family(name: str) -> str:
+    """Registry name -> strategy family: the name up to its pair suffix for pair lines
+    (``s4_pairs_sol_btc`` -> ``s4_pairs``); every other strategy is its own family."""
+    for prefix in PAIR_FAMILIES:
+        if name.startswith(prefix + "_"):
+            return prefix
+    return name
+
+
 def pays_funding(strategy: object) -> bool:
     return bool(getattr(strategy, "pays_funding", True))
 

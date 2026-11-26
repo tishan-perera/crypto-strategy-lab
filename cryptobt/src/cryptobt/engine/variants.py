@@ -22,19 +22,24 @@ class VariantLog:
         with self.path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(row) + "\n")
 
-    def _rows(self, strategy: str) -> list[dict]:
+    def all_rows(self) -> list[dict]:
+        """Every record in log order."""
         if not self.path.exists():
             return []
         out = []
         with self.path.open(encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
-                if not line:
-                    continue
-                row = json.loads(line)
-                if row.get("strategy") == strategy:
-                    out.append(row)
+                if line:
+                    out.append(json.loads(line))
         return out
+
+    def _rows(self, strategy: str) -> list[dict]:
+        return [r for r in self.all_rows() if r.get("strategy") == strategy]
+
+    @staticmethod
+    def row_sharpes(rows: list[dict]) -> list[float]:
+        return [float(r["metrics"]["sharpe"]) for r in rows if "sharpe" in r.get("metrics", {})]
 
     def rows(self, strategy: str) -> list[dict]:
         """Every record for ``strategy`` in log order (index = variant id)."""
@@ -44,8 +49,4 @@ class VariantLog:
         return len(self._rows(strategy))
 
     def sharpes(self, strategy: str) -> list[float]:
-        return [
-            float(r["metrics"]["sharpe"])
-            for r in self._rows(strategy)
-            if "sharpe" in r.get("metrics", {})
-        ]
+        return self.row_sharpes(self._rows(strategy))
