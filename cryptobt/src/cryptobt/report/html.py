@@ -4,7 +4,7 @@ from __future__ import annotations
 import base64
 import html as _html
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import date
 from importlib import resources
 from pathlib import Path
@@ -134,9 +134,9 @@ def _font_css() -> str:
 
 
 CSS = """
-:root{--navy:#0B1F33;--teal:#14B8A6;--amber:#F59E0B;--paper:#F8FAFC;--surface:#FFFFFF;
+:root{--navy:#0B1F33;--teal:#14B8A6;--paper:#F8FAFC;--surface:#FFFFFF;
 --border:rgba(11,31,51,.12);--text:var(--navy);--text-2:rgba(11,31,51,.70);--text-3:rgba(11,31,51,.50);
---teal-soft:rgba(20,184,166,.12);--amber-soft:rgba(245,158,11,.14);
+--teal-soft:rgba(20,184,166,.12);
 --font-sans:"Inter",system-ui,sans-serif;--font-mono:"JetBrains Mono",ui-monospace,monospace;
 --radius:12px;--space:8px}
 *{box-sizing:border-box}
@@ -144,7 +144,6 @@ html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--paper);color:var(--text);font-family:var(--font-sans);font-size:15px;line-height:1.5;
 border-top:8px solid var(--navy);overflow-x:hidden}
 .topline{height:2px;background:var(--teal);width:100%}
-.topline::after{content:"";display:block;height:2px;width:24px;margin-left:auto;background:var(--amber)}
 main{max-width:1200px;margin:0 auto;padding:calc(var(--space)*4) calc(var(--space)*2) calc(var(--space)*6)}
 h1{font-size:28px;font-weight:600;margin:0 0 var(--space);line-height:1.2}
 h2{font-size:18px;font-weight:600;margin:0 0 var(--space)}
@@ -152,9 +151,6 @@ h2{font-size:18px;font-weight:600;margin:0 0 var(--space)}
 .summary{font-size:18px;margin:0 0 calc(var(--space)*3);color:var(--text)}
 .card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:calc(var(--space)*3);margin-bottom:calc(var(--space)*3)}
 .card>p.sub{margin:0 0 calc(var(--space)*2);color:var(--text-2);font-size:14px}
-.banner{background:var(--amber-soft);border:1px solid var(--amber);border-left-width:8px;border-radius:var(--radius);
-padding:calc(var(--space)*2) calc(var(--space)*3);margin-bottom:calc(var(--space)*3);font-weight:600}
-.banner span{font-weight:400;display:block;color:var(--text-2);font-size:14px}
 .scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
 table{border-collapse:collapse;width:100%;min-width:1040px;font-size:14px}
 th,td{padding:var(--space) calc(var(--space)*1.5);border-bottom:1px solid var(--border);text-align:left;vertical-align:middle}
@@ -170,7 +166,7 @@ tr.base td{color:var(--text-2)}
 .chip.fail,.chip.fragile,.chip.other{background:rgba(11,31,51,.06)}
 .chip.fragile{border-style:dashed;border-color:var(--text-3)}
 svg.chart{width:100%;height:auto;display:block}
-svg text{font-family:var(--font-mono);font-size:11px;fill:var(--text-3)}
+svg text{font-family:var(--font-mono);font-size:17px;fill:var(--text-3)}
 .legend{list-style:none;padding:0;margin:var(--space) 0 0;display:flex;flex-wrap:wrap;gap:var(--space) calc(var(--space)*2);font-size:13px}
 .legend li{display:flex;align-items:center;gap:var(--space)}
 .legend svg{width:24px;height:8px;flex:none}
@@ -185,10 +181,19 @@ h1{font-size:22px}.summary{font-size:16px}.card{padding:calc(var(--space)*2)}}
 """
 
 
+# Amber is reserved for "a person needs to look at this"; its tokens and styles are
+# only emitted when the re-run banner is shown.
+BANNER_CSS = """
+:root{--amber:#F59E0B;--amber-soft:rgba(245,158,11,.14)}
+.banner{background:var(--amber-soft);border:1px solid var(--amber);border-left-width:8px;border-radius:var(--radius);
+padding:calc(var(--space)*2) calc(var(--space)*3);margin-bottom:calc(var(--space)*3);font-weight:600}
+"""
+
+
 # ---------- charts ----------
 
-W, H = 960, 320
-ML, MR, MT, MB = 56, 16, 12, 28
+W, H = 640, 320
+ML, MR, MT, MB = 84, 12, 12, 36
 
 
 def _clean(s: pd.Series, positive: bool) -> pd.Series:
@@ -214,7 +219,7 @@ def _style_for(names: list[str]) -> dict[str, tuple[str, str, str]]:
     return out
 
 
-def _ticks_linear(lo: float, hi: float, n: int = 5) -> list[float]:
+def _ticks_linear(lo: float, hi: float, n: int = 4) -> list[float]:
     if hi == lo:
         return [lo]
     return [lo + (hi - lo) * k / (n - 1) for k in range(n)]
@@ -232,8 +237,10 @@ def _legend(styles: dict[str, tuple[str, str, str]]) -> str:
     return f'<ul class="legend">{"".join(items)}</ul>'
 
 
-def _line_chart(series: dict[str, pd.Series], *, log: bool, fmt_y, label: str) -> str:
+def _line_chart(series: dict[str, pd.Series], *, log: bool, fmt_y, label: str, rebase: bool = False) -> str:
     cleaned = {k: _clean(v, positive=log) for k, v in series.items()}
+    if rebase:  # every line starts at 1.00x at its first valid value
+        cleaned = {k: (v / v.iloc[0] if len(v) else v) for k, v in cleaned.items()}
     cleaned = {k: v for k, v in cleaned.items() if len(v) >= 2}
     if not cleaned:
         return '<p class="empty">No data to chart.</p>'
@@ -260,11 +267,11 @@ def _line_chart(series: dict[str, pd.Series], *, log: bool, fmt_y, label: str) -
         shown = math.exp(v) if log else v
         out.append(f'<line x1="{ML}" y1="{y:.1f}" x2="{W - MR}" y2="{y:.1f}" stroke="rgba(11,31,51,.12)" stroke-width="1"/>')
         out.append(f'<text x="{ML - 8}" y="{y + 4:.1f}" text-anchor="end">{_esc(fmt_y(shown))}</text>')
-    for k in range(5):
-        t = t0 + (t1 - t0) * k / 4
+    for k in range(3):
+        t = t0 + (t1 - t0) * k / 2
         x = px(t)
-        anchor = "start" if k == 0 else "end" if k == 4 else "middle"
-        out.append(f'<text x="{x:.1f}" y="{H - 8}" text-anchor="{anchor}">{t.strftime("%Y-%m")}</text>')
+        anchor = "start" if k == 0 else "end" if k == 2 else "middle"
+        out.append(f'<text x="{x:.1f}" y="{H - 10}" text-anchor="{anchor}">{t.strftime("%Y-%m")}</text>')
     for n, s in cleaned.items():
         c, d, w = styles[n]
         y = tx(s)
@@ -304,6 +311,7 @@ def _table(rows: list[StrategyRow]) -> str:
 
 
 def _summary(rows: list[StrategyRow]) -> str:
+    rows = [r for r in rows if r.name not in BASELINE_NAMES]
     n = len(rows)
     passed = sum(1 for r in rows if r.verdict_label == "pass")
     return f"{passed} of {n} strateg{'y' if n == 1 else 'ies'} passed"
@@ -314,17 +322,16 @@ def build_html(data: ReportData, generated: date | None = None) -> str:
     stage = STAGE_TITLES.get(data.stage, _esc(data.stage))
     banner = ""
     if data.rerun_label:
-        banner = (f'<div class="banner" role="status">{_esc(data.rerun_label)}'
-                  "<span>A person needs to review this re-run before anything is decided.</span></div>")
+        banner = (f'<div class="banner" role="status">{_esc(data.rerun_label)}</div>')
     notes = "".join(f"<li>{_esc(n)}</li>" for n in data.notes) or '<li class="empty">No notes.</li>'
-    eq = _line_chart(data.equity, log=True, fmt_y=lambda v: f"{v:.2f}x", label="Growth of 1 unit, log scale")
+    eq = _line_chart(data.equity, log=True, fmt_y=lambda v: f"{v:.2f}x", label="Growth of 1 unit, log scale", rebase=True)
     dd = _line_chart(data.drawdown, log=False, fmt_y=lambda v: f"{v * 100:.0f}%", label="Drawdown from peak")
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>cryptobt report: {stage}</title>
 <style>{_font_css()}
-{CSS}</style></head>
+{CSS}{BANNER_CSS if data.rerun_label else ''}</style></head>
 <body><div class="topline"></div>
 <main>
 <h1>{stage}</h1>
@@ -341,7 +348,7 @@ def build_html(data: ReportData, generated: date | None = None) -> str:
 <p class="sub">Drawdown over time. Deeper dips mean larger losses before recovery.</p>
 {dd}</section>
 <section class="card"><h2>Notes</h2><ul class="notes">{notes}</ul></section>
-<footer>Backtest results are historical and use only the data shown here.</footer>
+<footer>Backtest results are historical and do not predict future returns.</footer>
 </main></body></html>
 """
 

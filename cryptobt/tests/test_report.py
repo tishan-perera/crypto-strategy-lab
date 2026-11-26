@@ -35,7 +35,7 @@ def test_report_writes_file_with_all_rows(tmp_path):
         assert r.name in html
     for w in ("Pass", "Fail", "Fragile (fails at 2x costs)", "Killed at validation"):
         assert w in html
-    assert "1 of 4 strategies passed" in html
+    assert "1 of 3 strategies passed" in html
     assert "23.4%" in html and "1.23" in html and "<svg" in html
 
 
@@ -73,3 +73,30 @@ def test_missing_values_render_as_dash(tmp_path):
     body = re.sub(r"data:[^)]*", "", html)  # ignore embedded font bytes
     assert "None" not in body and "nan" not in body.lower()
     assert html.count("—") >= 5
+
+
+def _strip_fonts(html):
+    return re.sub(r"data:[^)]*", "", html)
+
+
+def test_amber_absent_without_rerun_label(tmp_path):
+    body = _strip_fonts(write_report(_data([_row(), _row("b", "fragile")]), tmp_path).read_text()).lower()
+    assert "amber" not in body and "f59e0b" not in body and "245,158,11" not in body.replace(" ", "")
+    shown = _strip_fonts(write_report(_data([_row()], rerun_label="holdout re-run after fix"), tmp_path / "y").read_text())
+    assert "var(--amber" in shown and "needs to review" not in shown
+
+
+def test_summary_excludes_baselines(tmp_path):
+    rows = [_row("a"), _row("b", "fail"), _row("buyhold_btc", "pass"), _row("ma_btc", "fail")]
+    html = write_report(_data(rows), tmp_path).read_text()
+    assert "1 of 2 strategies passed" in html
+
+
+def test_equity_series_rebased_to_one(tmp_path):
+    idx = pd.date_range("2021-01-01", periods=10, freq="D", tz="UTC")
+    r = _row("a")
+    d = ReportData("development", [r], {"a": pd.Series([100.0 + i for i in range(10)], index=idx)},
+                   {"a": pd.Series([0.0] * 10, index=idx)}, [])
+    html = write_report(d, tmp_path).read_text()
+    assert ">1.00x<" in html and ">1.09x<" in html or ">1.08x<" in html
+    assert "100.00x" not in html
