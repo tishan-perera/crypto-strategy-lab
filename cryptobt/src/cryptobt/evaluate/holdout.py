@@ -6,12 +6,14 @@ import json
 import os
 import subprocess
 from collections.abc import Callable
+from importlib import metadata
 from datetime import datetime, timezone
 from pathlib import Path
 
 from cryptobt.config import HOLDOUT, Period
 
 RERUN_LABEL = "holdout re-run after fix"
+TRACKED_PACKAGES = ("numpy", "pandas", "scipy", "statsmodels", "scikit-learn", "torch")
 
 
 class HoldoutAlreadyOpened(Exception):
@@ -75,6 +77,17 @@ def default_git_info() -> tuple[str, bool]:
     return commit, dirty
 
 
+def package_versions() -> dict[str, str | None]:
+    """Installed versions of the numeric stack (None if a package is not installed)."""
+    out: dict[str, str | None] = {}
+    for name in TRACKED_PACKAGES:
+        try:
+            out[name] = metadata.version(name)
+        except metadata.PackageNotFoundError:
+            out[name] = None
+    return out
+
+
 def _atomic_write(path: Path, text: str) -> None:
     """Write via a temp file and os.replace so readers never see a partial file."""
     tmp = path.with_name(path.name + f".tmp{os.getpid()}")
@@ -103,6 +116,7 @@ class HoldoutGuard:
         self._freeze = self.state_dir / "freeze.json"
         self._freeze_hash = self.state_dir / "freeze.sha256"
         self._opened = self.state_dir / "holdout_opened.json"
+        self._history = self.state_dir / "freeze_history.jsonl"
 
     def git_info(self) -> tuple[str, bool]:
         """(HEAD commit, worktree dirty?) from this guard's git source (injectable in tests)."""
@@ -130,15 +144,20 @@ class HoldoutGuard:
         if self._opened.exists():
             raise HoldoutAlreadyOpened("cannot re-freeze after the holdout was opened")
         digest = _manifest_hash(manifest)
+        frozen_at = _now()
         self.state_dir.mkdir(parents=True, exist_ok=True)
-        self._freeze.write_text(
+        _atomic_write(
+            self._freeze,
             json.dumps(
-                {"manifest": manifest, "commit": commit, "sha256": digest, "frozen_at": _now()},
+                {"manifest": manifest, "commit": commit, "sha256": digest, "frozen_at": frozen_at},
                 sort_keys=True,
                 indent=2,
-            )
+            ),
         )
-        self._freeze_hash.write_text(_file_hash(self._freeze))
+        _atomic_write(self._freeze_hash, _file_hash(self._freeze))
+        # every (re-)freeze before the open is kept on record; freeze.json holds the latest
+        with self._history.open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"frozen_at": frozen_at, "sha256": digest, "commit": commit}) + "\n")
         return digest
 
     def _verify_freeze(self) -> str:
@@ -169,11 +188,19 @@ class HoldoutGuard:
         commit, dirty = self._git_info()
         if dirty:
             raise DirtyWorktree(f"refusing to open the holdout: git worktree has uncommitted changes ({_DIRTY_HINT})")
-        frozen_commit = json.loads(self._freeze.read_text()).get("commit")
+        record = json.loads(self._freeze.read_text())
+        frozen_commit = record.get("commit")
         if not self._opened.exists() and commit != frozen_commit:
             raise CodeChanged(
                 f"refusing to open the holdout: HEAD is {commit} but the freeze recorded {frozen_commit}; "
                 "check out the frozen commit")
+        frozen_pkgs = record["manifest"].get("_packages")
+        if not self._opened.exists() and frozen_pkgs is not None:
+            now = package_versions()
+            diff = sorted(k for k in set(frozen_pkgs) | set(now) if frozen_pkgs.get(k) != now.get(k))
+            if diff:
+                detail = ", ".join(f"{k} {frozen_pkgs.get(k)} -> {now.get(k)}" for k in diff)
+                raise CodeChanged(f"refusing to open the holdout: package versions changed since freeze ({detail})")
         first = json.dumps(
             {"opened_at": _now(), "freeze_sha256": freeze_sha, "reruns": []}, indent=2
         )

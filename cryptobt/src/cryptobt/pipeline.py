@@ -40,6 +40,7 @@ from cryptobt.engine.metrics import (
 from cryptobt.engine.sizing import unit_vol_target_weights, vol_target_weights
 from cryptobt.engine.variants import VariantLog
 from cryptobt.evaluate.gates import GateResult, pass_bar, validation_gate
+from cryptobt.evaluate import holdout as holdout_guard
 from cryptobt.evaluate.holdout import HoldoutGuard
 from cryptobt.report.html import ReportData, StrategyRow, write_report
 from cryptobt.strategies import base as _registers_all  # noqa: F401  (package import registers every strategy)
@@ -559,6 +560,7 @@ def freeze(root: Path, git_info: GitInfo = None) -> str:
         _check_stamps(sel, commit)
     manifest = dict(sel)
     manifest.update(_trial_snapshot(p, names))
+    manifest["_packages"] = holdout_guard.package_versions()
     return guard.freeze(manifest)
 
 

@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 
@@ -277,3 +278,56 @@ def test_default_git_info_failure_is_git_unavailable(monkeypatch):
     monkeypatch.setattr(holdout.subprocess, "run", fail)
     with pytest.raises(holdout.GitUnavailable):
         holdout.default_git_info()
+
+
+# ---------------------------------------------------------------- final review fixes
+
+def test_freeze_history_appended_on_every_freeze(tmp_path):
+    """M7: each (re-)freeze before the open appends {frozen_at, sha256, commit}."""
+    g = make_guard(tmp_path)
+    d1 = g.freeze(MANIFEST)
+    d2 = make_guard(tmp_path, commit="def456").freeze({"strategy": "s2"})
+    lines = (tmp_path / "state" / "freeze_history.jsonl").read_text().splitlines()
+    hist = [json.loads(line) for line in lines]
+    assert [h["sha256"] for h in hist] == [d1, d2]
+    assert [h["commit"] for h in hist] == ["abc123", "def456"]
+    assert all(set(h) == {"frozen_at", "sha256", "commit"} for h in hist)
+    # freeze.json holds only the latest freeze, and still verifies
+    assert make_guard(tmp_path, commit="def456").frozen_manifest() == {"strategy": "s2"}
+
+
+def test_freeze_writes_atomically(tmp_path, monkeypatch):
+    """M7: freeze.json is written through a temp file and os.replace (no partial file)."""
+    import cryptobt.evaluate.holdout as h
+
+    replaced = []
+    real = h.os.replace
+    monkeypatch.setattr(h.os, "replace", lambda a, b: (replaced.append(Path(b).name), real(a, b)))
+    make_guard(tmp_path).freeze(MANIFEST)
+    assert "freeze.json" in replaced and "freeze.sha256" in replaced
+    assert not list((tmp_path / "state").glob("*.tmp*"))
+
+
+def test_first_open_refused_when_package_versions_changed(tmp_path, monkeypatch):
+    """M4: the versions recorded in the manifest must match at the first open."""
+    import cryptobt.evaluate.holdout as h
+
+    monkeypatch.setattr(h, "package_versions", lambda: {"numpy": "1.0", "pandas": "2.0"})
+    g = make_guard(tmp_path)
+    g.freeze({**MANIFEST, "_packages": {"numpy": "1.0", "pandas": "2.0"}})
+    monkeypatch.setattr(h, "package_versions", lambda: {"numpy": "1.1", "pandas": "2.0"})
+    with pytest.raises(h.CodeChanged, match="numpy"):
+        g.open()
+    assert not g.is_open
+    monkeypatch.setattr(h, "package_versions", lambda: {"numpy": "1.0", "pandas": "2.0"})
+    g.open()
+    assert g.is_open
+
+
+def test_package_versions_lists_the_numeric_stack():
+    from cryptobt.evaluate.holdout import TRACKED_PACKAGES, package_versions
+
+    assert set(TRACKED_PACKAGES) == {"numpy", "pandas", "scipy", "statsmodels", "scikit-learn", "torch"}
+    v = package_versions()
+    assert set(v) == set(TRACKED_PACKAGES)
+    assert v["numpy"] and v["pandas"]

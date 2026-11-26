@@ -757,3 +757,13 @@ def test_validate_rerun_does_not_rejudge_killed(root):
     assert sel["ma_btc"]["status"] in ("validated", "killed_at_validation")
     html = (root / "reports" / "validation" / "report.html").read_text()
     assert "s1_hp_trend: not re-judged (killed, no retries)" in html
+
+
+def test_freeze_manifest_records_package_versions(root, monkeypatch):
+    """M4: the freeze manifest carries importlib.metadata versions of the numeric stack."""
+    import cryptobt.evaluate.holdout as h
+
+    monkeypatch.setattr(h, "package_versions", lambda: {"numpy": "9.9"})
+    _killed_only_freeze(root, monkeypatch)
+    manifest = json.loads((root / "state" / "freeze.json").read_text())["manifest"]
+    assert manifest["_packages"] == {"numpy": "9.9"}
