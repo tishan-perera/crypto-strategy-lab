@@ -96,3 +96,88 @@ def test_open_refused_if_freeze_commit_edited(tmp_path):
     p.write_text(json.dumps(data))
     with pytest.raises(FreezeTampered):
         g.open()
+
+
+@pytest.mark.parametrize("reason", ["", "   ", "\n\t"])
+def test_blank_rerun_reason_refused(tmp_path, reason):
+    g = make_guard(tmp_path)
+    g.freeze(MANIFEST)
+    g.open()
+    with pytest.raises(HoldoutAlreadyOpened):
+        g.open(rerun_reason=reason)
+    assert g.rerun_label is None
+
+
+def test_freeze_after_open_refused(tmp_path):
+    g = make_guard(tmp_path)
+    g.freeze(MANIFEST)
+    g.open()
+    with pytest.raises(HoldoutAlreadyOpened):
+        g.freeze({"strategy": "other"})
+
+
+def test_rerun_after_freeze_edit_raises_tampered(tmp_path):
+    g = make_guard(tmp_path)
+    g.freeze(MANIFEST)
+    g.open()
+    # Re-freeze consistently (manifest, hash and file hash all agree) but differently.
+    import hashlib
+    p = tmp_path / "state" / "freeze.json"
+    data = json.loads(p.read_text())
+    data["manifest"] = {"strategy": "swapped"}
+    data["sha256"] = hashlib.sha256(
+        json.dumps(data["manifest"], sort_keys=True).encode()).hexdigest()
+    p.write_text(json.dumps(data))
+    (tmp_path / "state" / "freeze.sha256").write_text(
+        hashlib.sha256(p.read_bytes()).hexdigest())
+    with pytest.raises(FreezeTampered):
+        g.open(rerun_reason="legit looking reason")
+
+
+def test_first_open_is_exclusive(tmp_path):
+    from cryptobt.evaluate.holdout import _create_exclusive
+    f = tmp_path / "x.json"
+    _create_exclusive(f, "a")
+    with pytest.raises(FileExistsError):
+        _create_exclusive(f, "b")
+    assert f.read_text() == "a"
+    assert not list(tmp_path.glob("*.tmp*"))
+
+
+def test_default_git_info_outside_repo_raises_runtime_error(monkeypatch):
+    import subprocess
+    from cryptobt.evaluate import holdout
+
+    def boom(*a, **k):
+        raise subprocess.CalledProcessError(128, "git", stderr="not a git repository")
+
+    monkeypatch.setattr(holdout.subprocess, "run", boom)
+    with pytest.raises(RuntimeError, match="holdout guard needs a git repository"):
+        holdout.default_git_info()
+
+
+def test_default_git_info_git_missing_raises_runtime_error(monkeypatch):
+    from cryptobt.evaluate import holdout
+
+    def missing(*a, **k):
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr(holdout.subprocess, "run", missing)
+    with pytest.raises(RuntimeError, match="holdout guard needs a git repository"):
+        holdout.default_git_info()
+
+
+def test_default_git_info_counts_untracked_files(monkeypatch):
+    import subprocess
+    from cryptobt.evaluate import holdout
+    calls = []
+
+    def fake(cmd, **k):
+        calls.append(cmd)
+        out = {"--show-toplevel": "/repo\n", "HEAD": "deadbeef\n", "--porcelain": "?? new.py\n"}
+        key = next(x for x in out if x in cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout=out[key], stderr="")
+
+    monkeypatch.setattr(holdout.subprocess, "run", fake)
+    assert holdout.default_git_info() == ("deadbeef", True)
+    assert not any("--untracked-files=no" in c for c in calls)

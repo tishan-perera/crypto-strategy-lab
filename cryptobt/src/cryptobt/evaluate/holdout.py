@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -42,17 +43,42 @@ def _file_hash(path: Path) -> str:
 
 
 def default_git_info() -> tuple[str, bool]:
-    """(HEAD commit, worktree dirty?) for the repository containing this package."""
-    cwd = Path(__file__).resolve().parent
+    """(HEAD commit, worktree dirty?) for the repository containing this package.
 
-    def run(*args: str) -> str:
+    Untracked, non-ignored files count as dirty: they may be code under test that the
+    recorded commit does not contain.
+    """
+    here = Path(__file__).resolve().parent
+
+    def run(cwd: Path, *args: str) -> str:
         return subprocess.run(
             ["git", *args], cwd=cwd, check=True, capture_output=True, text=True
         ).stdout
 
-    commit = run("rev-parse", "HEAD").strip()
-    dirty = bool(run("status", "--porcelain", "--untracked-files=no").strip())
+    try:
+        top = Path(run(here, "rev-parse", "--show-toplevel").strip())
+        commit = run(top, "rev-parse", "HEAD").strip()
+        dirty = bool(run(top, "status", "--porcelain").strip())
+    except (OSError, subprocess.CalledProcessError) as e:
+        raise RuntimeError(f"holdout guard needs a git repository: {e}") from e
     return commit, dirty
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    """Write via a temp file and os.replace so readers never see a partial file."""
+    tmp = path.with_name(path.name + f".tmp{os.getpid()}")
+    tmp.write_text(text)
+    os.replace(tmp, path)
+
+
+def _create_exclusive(path: Path, text: str) -> None:
+    """Create `path` with full contents atomically; FileExistsError if it exists."""
+    tmp = path.with_name(path.name + f".tmp{os.getpid()}")
+    tmp.write_text(text)
+    try:
+        os.link(tmp, path)  # fails with FileExistsError if path exists
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 class HoldoutGuard:
@@ -113,18 +139,22 @@ class HoldoutGuard:
 
     def open(self, rerun_reason: str | None = None) -> Period:
         freeze_sha = self._verify_freeze()
+        first = json.dumps(
+            {"opened_at": _now(), "freeze_sha256": freeze_sha, "reruns": []}, indent=2
+        )
         if not self._opened.exists():
-            self._opened.write_text(
-                json.dumps(
-                    {"opened_at": _now(), "freeze_sha256": freeze_sha, "reruns": []}, indent=2
-                )
-            )
-            return HOLDOUT
-        if not rerun_reason:
+            try:
+                _create_exclusive(self._opened, first)
+                return HOLDOUT
+            except FileExistsError:
+                pass  # lost a race; fall through to the already-opened path
+        if rerun_reason is None or not rerun_reason.strip():
             raise HoldoutAlreadyOpened(
-                "holdout already opened; pass rerun_reason to log a re-run"
+                "holdout already opened; pass a non-empty rerun_reason to log a re-run"
             )
         rec = json.loads(self._opened.read_text())
-        rec.setdefault("reruns", []).append({"at": _now(), "reason": rerun_reason})
-        self._opened.write_text(json.dumps(rec, indent=2))
+        if rec.get("freeze_sha256") != freeze_sha:
+            raise FreezeTampered("freeze changed since the holdout was first opened")
+        rec.setdefault("reruns", []).append({"at": _now(), "reason": rerun_reason.strip()})
+        _atomic_write(self._opened, json.dumps(rec, indent=2))
         return HOLDOUT

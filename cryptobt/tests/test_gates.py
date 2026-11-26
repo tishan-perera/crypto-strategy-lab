@@ -118,3 +118,20 @@ def test_pass_bar_values_expose_numbers():
     for k in ("holdout_sharpe", "buyhold_sharpe", "ma_sharpe", "max_drawdown",
               "holdout_total_return", "holdout_2x_total_return", "deflated_sharpe"):
         assert k in g.values
+
+
+def test_pass_bar_fail_label_when_2x_and_other_check_fail():
+    inp = good_inputs()
+    inp["holdout_2x"] = make_result(daily("2025-01-01", "2025-12-31", -0.002, 0.002))
+    inp["btc_bh_holdout"] = make_result(daily("2025-01-01", "2025-12-31", 0.003, 0.0005))
+    g = pass_bar(**inp)
+    assert not g.checks["survives_2x"] and not g.checks["beats_buyhold_sharpe"]
+    assert g.label == "fail" and not g.passed
+
+
+def test_pass_bar_zero_variance_holdout_dsr_is_zero():
+    inp = good_inputs()
+    idx = pd.date_range("2025-01-01", "2025-12-31", freq="D", tz="UTC")
+    inp["holdout"] = make_result(pd.Series(0.001, index=idx))
+    g = pass_bar(**inp)
+    assert g.values["deflated_sharpe"] == 0.0

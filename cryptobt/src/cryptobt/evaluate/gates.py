@@ -58,14 +58,19 @@ def _holdout_deflated_sharpe(
     if n_obs < 3:
         return 0.0
     std = r.std(ddof=1)
-    sr_bar = float(r.mean() / std) if np.isfinite(std) and std > 0 else 0.0
+    if not np.isfinite(std) or std <= 1e-12 * max(1.0, abs(r.mean())):
+        return 0.0  # zero-variance holdout: SR, skew and kurtosis are undefined
+    sr_bar = float(r.mean() / std)
     skew = float(_skew(r))
     kurt = float(_kurtosis(r, fisher=False))
     if len(trial_sharpes) >= 2:
         sr_trials_std = float(np.std(trial_sharpes, ddof=1)) / math.sqrt(bpy)
     else:
         sr_trials_std = 0.0
-    return deflated_sharpe(sr_bar, n_trials, n_obs, skew, kurt, sr_trials_std)
+    if not (np.isfinite(skew) and np.isfinite(kurt)):
+        return 0.0
+    dsr = deflated_sharpe(sr_bar, n_trials, n_obs, skew, kurt, sr_trials_std)
+    return dsr if np.isfinite(dsr) else 0.0
 
 
 def pass_bar(
