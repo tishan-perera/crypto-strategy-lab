@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import os
 import zipfile
 from pathlib import Path
 from typing import Literal, Sequence
@@ -33,33 +34,59 @@ def _zip_ok(content: bytes) -> bool:
         return False
 
 
+def _atomic_write(path: Path, content: bytes) -> None:
+    """Write via a temp file in the same directory and os.replace, so a crash never
+    leaves a partial zip under the final name."""
+    tmp = path.with_name(path.name + f".part{os.getpid()}")
+    try:
+        tmp.write_bytes(content)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def download_month(kind: Kind, symbol: str, year: int, month: int, cache_dir: Path) -> Path:
     """Fetch one monthly archive into the cache and return its path.
 
-    Cached months are skipped. A 404 (month before listing) writes a zero-byte
-    marker so it is not requested again. A corrupt zip is fetched one more time.
+    Valid cached months are skipped. A cached non-empty file that is not a valid zip
+    is deleted and fetched again. A 404 (month before listing) writes a zero-byte
+    marker so it is not requested again. A corrupt download is fetched one more time.
+    Files are written atomically.
     """
     path = cache_path(kind, symbol, year, month, cache_dir)
     if path.exists():
-        return path
+        if path.stat().st_size == 0 or _zip_ok(path.read_bytes()):
+            return path
+        path.unlink()  # corrupt cached archive: re-download below
     path.parent.mkdir(parents=True, exist_ok=True)
     url = _url(kind, symbol, year, month)
     for _ in range(2):
         resp = requests.get(url, timeout=60)
         if resp.status_code == 404:
-            path.write_bytes(b"")
+            _atomic_write(path, b"")
             return path
         resp.raise_for_status()
         if _zip_ok(resp.content):
-            path.write_bytes(resp.content)
+            _atomic_write(path, resp.content)
             return path
     raise RuntimeError(f"corrupt zip after retry: {url}")
 
 
 def download_all(symbols: Sequence[str], start: pd.Timestamp, end: pd.Timestamp, cache_dir: Path) -> None:
-    """Download klines and funding for every month touching [start, end]."""
-    months = pd.period_range(start.tz_localize(None) if start.tzinfo else start,
-                             end.tz_localize(None) if end.tzinfo else end, freq="M")
+    """Download klines and funding for every month touching [start, end].
+
+    Only months strictly before the current UTC month are requested: Binance
+    publishes a monthly archive after the month ends, and a 404 for the current
+    month would otherwise leave a marker that hides it forever.
+
+    404 markers (zero-byte files) are permanent: a month that 404s is never asked
+    for again. Delete the marker file to retry it.
+    """
+    def naive(t: pd.Timestamp) -> pd.Timestamp:
+        return t.tz_convert("UTC").tz_localize(None) if t.tzinfo else t
+
+    current = pd.Timestamp.now(tz="UTC").tz_localize(None).to_period("M")
+    months = [p for p in pd.period_range(naive(start), naive(end), freq="M") if p < current]
     for sym in symbols:
         for p in months:
             for kind in ("klines", "funding"):

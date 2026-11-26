@@ -55,6 +55,8 @@ def _files(cache_dir: Path, kind: str, symbol: str) -> list[Path]:
 
 def _raw_bars(symbol: str, cache_dir: Path) -> pd.DataFrame:
     df = _read_csvs(_files(cache_dir, "klines", symbol), _KLINE_COLS)
+    if df.empty:
+        raise ValueError(f"no cached data for {symbol}")
     df.index = _to_utc(df["open_time"])
     df = df[_OHLCV].astype(float)
     return df[~df.index.duplicated(keep="last")].sort_index()

@@ -275,3 +275,70 @@ def test_slice_period_open_ended_holdout():
     s = pd.Series(range(len(idx)), index=idx)
     assert HOLDOUT.end_exclusive is None
     assert len(slice_period(s, HOLDOUT)) == 3
+
+
+# ---- parked review items (task 14) ----
+
+def test_corrupt_cached_zip_redownloaded(tmp_path, fake_get):
+    calls, responses = fake_get
+    p = binance.cache_path("klines", "BTCUSDT", 2021, 1, tmp_path)
+    p.parent.mkdir(parents=True)
+    p.write_bytes(b"truncated garbage")
+    good = zip_bytes("x.csv", "1,2\n")
+    responses.append(FakeResp(200, good))
+    out = binance.download_month("klines", "BTCUSDT", 2021, 1, tmp_path)
+    assert len(calls) == 1
+    assert out.read_bytes() == good
+
+
+def test_valid_cached_zip_not_redownloaded(tmp_path, fake_get):
+    calls, _ = fake_get
+    p = binance.cache_path("klines", "BTCUSDT", 2021, 1, tmp_path)
+    p.parent.mkdir(parents=True)
+    p.write_bytes(zip_bytes("x.csv", "1,2\n"))
+    binance.download_month("klines", "BTCUSDT", 2021, 1, tmp_path)
+    assert calls == []
+
+
+def test_zip_written_atomically(tmp_path, fake_get, monkeypatch):
+    calls, responses = fake_get
+    responses.append(FakeResp(200, zip_bytes("x.csv", "1,2\n")))
+    replaced = []
+    real_replace = binance.os.replace
+
+    def spy(src, dst):
+        replaced.append((Path(src), Path(dst)))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(binance.os, "replace", spy)
+    p = binance.download_month("klines", "BTCUSDT", 2021, 1, tmp_path)
+    assert len(replaced) == 1 and replaced[0][1] == p
+    assert replaced[0][0] != p and not replaced[0][0].exists()
+    assert [f.name for f in p.parent.iterdir()] == [p.name]  # no temp leftovers
+
+
+def test_download_all_skips_current_and_future_months(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(binance, "download_month",
+                        lambda kind, sym, y, m, cd: seen.append((y, m)))
+    now = pd.Timestamp.now(tz="UTC")
+    cur = pd.Period(now.tz_localize(None), freq="M")
+    prev = cur - 1
+    binance.download_all(["BTCUSDT"], (prev - 1).to_timestamp().tz_localize("UTC"),
+                         (cur + 2).to_timestamp().tz_localize("UTC"), tmp_path)
+    months = sorted(set(seen))
+    assert months == [((prev - 1).year, (prev - 1).month), (prev.year, prev.month)]
+
+
+def test_load_bars_missing_symbol_raises_value_error(tmp_path):
+    write_klines(tmp_path, "BTCUSDT", 2021, 1, [kline_row("2021-01-01 00:00", 1, 1, 1, 1)])
+    with pytest.raises(ValueError, match="no cached data for ETHUSDT"):
+        load_bars(["BTCUSDT", "ETHUSDT"], "15min", tmp_path)
+
+
+def test_load_bars_only_markers_raises_value_error(tmp_path):
+    d = tmp_path / "klines" / "SOLUSDT"
+    d.mkdir(parents=True)
+    (d / "SOLUSDT-15m-2020-01.zip").write_bytes(b"")
+    with pytest.raises(ValueError, match="no cached data for SOLUSDT"):
+        load_bars(["SOLUSDT"], "15min", tmp_path)
