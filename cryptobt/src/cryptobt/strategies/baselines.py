@@ -14,6 +14,7 @@ class BuyHoldBTC:
     symbols = (SYMBOL,)
     freq = "1D"
     sized = False
+    pays_funding = False  # "buying and holding BTC" is spot: no perpetual funding
 
     def __init__(self) -> None:
         self.params: dict = {}
@@ -27,6 +28,7 @@ class MovingAverageBTC:
     symbols = (SYMBOL,)
     freq = "1D"
     sized = True
+    pays_funding = True  # a timed position, held as a perp like the strategies
 
     def __init__(self, fast: int = 50, slow: int = 200) -> None:
         if not 0 < fast < slow:

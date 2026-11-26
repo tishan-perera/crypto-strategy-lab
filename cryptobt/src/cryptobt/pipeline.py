@@ -43,7 +43,7 @@ from cryptobt.evaluate.gates import GateResult, pass_bar, validation_gate
 from cryptobt.evaluate.holdout import HoldoutGuard
 from cryptobt.report.html import ReportData, StrategyRow, write_report
 from cryptobt.strategies import base as _registers_all  # noqa: F401  (package import registers every strategy)
-from cryptobt.strategies.base import REGISTRY, Strategy
+from cryptobt.strategies.base import REGISTRY, Strategy, pays_funding
 
 BASELINES = ("buyhold_btc", "ma_btc")
 COMBINATION = "combination"
@@ -220,6 +220,8 @@ def evaluate_many(
     """Like ``evaluate`` for several cost models, computing the signals once."""
     _check_guard(period, guard)
     weights, bars, funding = _target_weights(strategy, period.end_exclusive, cache_dir)
+    if not pays_funding(strategy):
+        funding = {}  # spot holding (buy-and-hold baseline): no funding in any scenario
     return [slice_result(run_backtest(weights, bars, funding, c, strategy.freq), period) for c in costs]
 
 
@@ -297,6 +299,8 @@ def _basis_note(p: Paths) -> str | None:
 def _common_notes(p: Paths) -> list[str]:
     notes = [
         "Funding uses Binance rates as a proxy for Coinbase funding.",
+        "Buy-and-hold BTC is a spot holding and pays no funding; the moving-average baseline "
+        "holds a perp and pays funding like the strategies.",
         "Rebalancing back to target weights each bar is not charged (slight cost understatement).",
         f"Fees are {config.TAKER_FEE_BPS:g}/{config.SLIPPAGE_BPS:g} bps. "
         "That is the taker fee and slippage per unit traded; the stress test doubles both.",

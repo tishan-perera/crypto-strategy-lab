@@ -154,6 +154,7 @@ def test_full_pipeline_on_synthetic(root, monkeypatch, capsys):
     for b in ("buyhold_btc", "ma_btc"):
         assert b in verdicts and b in html
     assert "Funding uses Binance rates as a proxy for Coinbase funding." in html
+    assert "Buy-and-hold BTC is a spot holding and pays no funding" in html
     assert "Rebalancing back to target weights each bar is not charged" in html
     assert f"Fees are {config.TAKER_FEE_BPS:g}/{config.SLIPPAGE_BPS:g} bps." in html
     assert "Maker-fee scenario" in html
@@ -599,3 +600,19 @@ def test_cli_reports_corrupt_download(root, monkeypatch, capsys):
     monkeypatch.setattr(cli.pipeline, "download", boom)
     assert run(root, "download") == 1
     assert "corrupt zip" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------- final review fixes
+
+def test_buyhold_baseline_pays_no_funding_ma_does(root):
+    """I2: buy-and-hold BTC is a spot holding (no funding) in every cost scenario."""
+    guard = HoldoutGuard(root / "state", git_info=fake_git)
+    bh = REGISTRY["buyhold_btc"]()
+    assert bh.pays_funding is False
+    costs = [pipeline._one_x(), pipeline._two_x(), pipeline._maker()]
+    for res in pipeline.evaluate_many(bh, VALIDATION, costs, guard, root / "data_cache"):
+        assert (res.funding == 0.0).all()
+    ma = REGISTRY["ma_btc"](fast=5, slow=20)
+    assert getattr(ma, "pays_funding", True) is True
+    res = pipeline.evaluate(ma, VALIDATION, pipeline._one_x(), guard, root / "data_cache")
+    assert (res.funding != 0.0).any()
