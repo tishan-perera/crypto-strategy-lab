@@ -1,0 +1,51 @@
+{
+  "buyhold_btc": {
+    "label": "baseline",
+    "values": {
+      "sharpe": -0.027297084096886515,
+      "total_return": -0.1735596822193335
+    }
+  },
+  "combination": {
+    "checks": {
+      "beats_buyhold_sharpe": true,
+      "beats_ma_sharpe": true,
+      "drawdown_ok": true,
+      "ex_best_month_profitable": true,
+      "holdout_profitable": true,
+      "regimes_ok": true,
+      "survives_2x": true
+    },
+    "label": "pass",
+    "passed": true,
+    "values": {
+      "holdout_max_drawdown": 0.08114371575838808,
+      "holdout_sharpe": 0.37615884568182123,
+      "holdout_total_return": 0.060291534164749416,
+      "max_drawdown": 0.12198294449350966
+    },
+    "weights": {
+      "s1_hp_trend": 0.5103946522252115,
+      "s4_pairs_xrp_btc": 0.4896053477747885
+    }
+  },
+  "s1_hp_trend": {
+    "checks": {
+      "beats_buyhold_sharpe": true,
+      "beats_ma_sharpe": true,
+      "drawdown_ok": true,
+      "ex_best_month_profitable": true,
+      "holdout_profitable": true,
+      "regimes_ok": true,
+      "survives_2x": true
+    },
+    "label": "pass",
+    "passed": true,
+    "values": {
+      "holdout_max_drawdown": 0.08512360100609118,
+      "holdout_sharpe": 1.3483196104875188,
+      "holdout_total_return": 0.417147786032096,
+      "max_drawdown": 0.17239003137310516
+    }
+  }
+}

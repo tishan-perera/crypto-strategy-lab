@@ -1,0 +1,80 @@
+{
+  "_combination": {
+    "commit": "c277c6f900dc9b830140e6862812ecb174ffefc3",
+    "dirty": false,
+    "fees": {
+      "maker_bps": {
+        "BTCUSDT": 3.224866039064737,
+        "ETHUSDT": 11.088736505007672,
+        "SOLUSDT": 5.238893545683152,
+        "XRPUSDT": 3.9955250119865746
+      },
+      "slippage_bps": 3.0,
+      "taker_bps": {
+        "BTCUSDT": 3.289946415625895,
+        "ETHUSDT": 11.088736505007672,
+        "SOLUSDT": 5.238893545683152,
+        "XRPUSDT": 3.9955250119865746
+      }
+    },
+    "fit_period": "development+validation",
+    "status": "fitted",
+    "weights": {
+      "s1_hp_trend": 0.5103946522252115,
+      "s4_pairs_xrp_btc": 0.4896053477747885
+    }
+  },
+  "s1_hp_trend": {
+    "params": {
+      "lamb": 100000.0,
+      "window": 180
+    },
+    "status": "validated",
+    "validation": {
+      "checks": {
+        "drawdown_ok": true,
+        "profitable": true
+      },
+      "values": {
+        "max_drawdown": 0.17239003137310416,
+        "total_return": 0.03517035940771307
+      }
+    },
+    "variant_id": 3
+  },
+  "s2_knn": {
+    "params": {
+      "k": 100
+    },
+    "status": "killed_at_validation",
+    "validation": {
+      "checks": {
+        "drawdown_ok": false,
+        "profitable": false
+      },
+      "values": {
+        "max_drawdown": 0.2603619574963535,
+        "total_return": -0.2602262643557991
+      }
+    },
+    "variant_id": 2
+  },
+  "s4_pairs_xrp_btc": {
+    "params": {
+      "z_entry": 1.5,
+      "z_window": 360
+    },
+    "status": "validated",
+    "validation": {
+      "checks": {
+        "drawdown_ok": true,
+        "profitable": true
+      },
+      "values": {
+        "max_drawdown": 0.1070490000410721,
+        "total_return": 0.31299068009398945
+      }
+    },
+    "variant_id": 1
+  }
+}
