@@ -166,9 +166,12 @@
       .filter((p) => isObj(p) && typeof p.date === "string" && num(p.equity) !== null)
       .map((p) => ({ date: p.date.slice(0, 10), v: p.equity }));
   }
-  function downtimeBands(events) {
-    return arr(events)
-      .filter((e) => isObj(e) && e.kind === "downtime")
+  // Bands come from the snapshot's full downtime record (downtime_periods); older snapshots
+  // without it fall back to the downtime events among the last 50.
+  function downtimeBands(periods, events) {
+    const src = Array.isArray(periods) ? periods : arr(events).filter((e) => isObj(e) && e.kind === "downtime");
+    return src
+      .filter(isObj)
       .map((e) => {
         const a = parseTime(e.from), b = parseTime(e.to);
         if (!a || !b) return null;
@@ -278,7 +281,7 @@
     const cmp = s?.comparison;
     const paper = cleanSeries(s?.equity_series);
     const replay = cleanSeries(cmp?.replay_equity);
-    $("chart").innerHTML = equityChart(paper, replay, downtimeBands(s?.events));
+    $("chart").innerHTML = equityChart(paper, replay, downtimeBands(s?.downtime_periods, s?.events));
   }
 
   function describe(e) {
@@ -327,11 +330,16 @@
       ["Funding paid", usd(stats?.funding_paid, 2)],
       ["Loss-limit days", txt(num(stats?.loss_limit_days))],
       ["Uptime", uptime === null ? DASH : uptime.toFixed(0) + "%"],
-      ["Matches replay", num(cmp?.corr) === null ? DASH : fx(cmp?.corr, 2) + " corr"],
-      ["Gap vs replay", num(cmp?.gap_usd) === null ? DASH : usdSigned(cmp?.gap_usd, 2) + " · " + pct(cmp?.gap_pct, 2)],
-      ["Days compared", txt(num(cmp?.days))],
-      ["Days with downtime or manual action", txt(num(cmp?.days_with_downtime_or_manual))],
     ];
+    if (isObj(cmp)) {
+      rows.push(
+        ["Matches replay", num(cmp?.corr) === null ? DASH : fx(cmp?.corr, 2) + " corr"],
+        ["Gap vs replay", num(cmp?.gap_usd) === null ? DASH : usdSigned(cmp?.gap_usd, 2) + " · " + pct(cmp?.gap_pct, 2)],
+        ["Days compared", txt(num(cmp?.days))],
+        ["Days with downtime or manual action", txt(num(cmp?.days_with_downtime_or_manual))]);
+    } else {
+      rows.push(["Replay comparison", NA]);
+    }
     $("summary").innerHTML = rows.map((r) => "<dt>" + r[0] + "</dt><dd>" + r[1] + "</dd>").join("");
   }
 
@@ -343,8 +351,10 @@
     const pause = $("btn-pause"), resume = $("btn-resume");
     pause.hidden = paused;
     resume.hidden = !paused;
-    pause.disabled = stopped || !known || busy;
-    resume.disabled = stopped || !known || busy;
+    // after a sent pause/resume, hold both until the snapshot shows the change (or 15 s)
+    if (pending && (Date.now() > pending.until || paused !== pending.wasPaused)) pending = null;
+    pause.disabled = stopped || !known || busy || pending !== null;
+    resume.disabled = stopped || !known || busy || pending !== null;
     syncConfirm("flatten");
     syncConfirm("stop");
   }
@@ -359,6 +369,8 @@
     renderEvents(s);
     renderSummary(s);
     renderControls(st, s);
+    const ll = num(s?.loss_limit);
+    $("ll-pct").textContent = ll === null ? "3%" : pctU(ll, 0);
     const g = $("guard-bot");
     g.textContent = st.label.toLocaleLowerCase("en-US");
     g.className = "chip" + (st.cls ? " " + st.cls : "");
@@ -368,6 +380,8 @@
 
   // ---------- controls ----------
   let busy = false;
+  let pending = null;  // {wasPaused, until} after a 202 for pause or resume
+  const PENDING_MS = 15000;
   function currentStatus() {
     return statusOf(snap);
   }
@@ -399,6 +413,10 @@
         body: JSON.stringify(body),
       });
       if (r.status === 202) {
+        if (cmd === "pause" || cmd === "resume") {
+          pending = { wasPaused: snap?.paused === true || snap?.status === "paused", until: Date.now() + PENDING_MS };
+          setTimeout(() => renderControls(currentStatus(), snap), PENDING_MS + 50);
+        }
         showResult("Sent. The bot will act within a few seconds (" + cmd + ").");
       } else {
         let detail = "";
@@ -665,7 +683,7 @@
     try {
       snap = await getJSON("/api/paper");
       note("");
-      $("updated").textContent = "updated " + new Date().toLocaleTimeString("en-GB", { hour12: false });
+      $("updated").textContent = "updated " + new Date().toISOString().slice(11, 19) + " UTC";
     } catch (e) {
       note(e.message === "key"
         ? "The dashboard key cookie is missing or out of date. Open the URL printed by python -m cryptobt paper dashboard again."

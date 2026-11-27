@@ -68,8 +68,8 @@
         <div class="ctl-grid">
           <div class="ctl">
             <h3>Pause or resume</h3>
-            <p class="note">Pause stops new orders. A 3% loss-limit flatten still happens.</p>
-            <div class="confirm">
+            <p class="note">Pause stops new orders. A <span id="ll-pct">3%</span> loss-limit flatten still happens.</p>
+            <div class="ctl-row">
               <button class="btn" id="btn-pause" type="button" disabled>Pause</button>
               <button class="btn" id="btn-resume" type="button" disabled hidden>Resume</button>
             </div>
@@ -78,7 +78,7 @@
             <h3>Flatten now</h3>
             <p class="note">Closes every position at the next bar's open, then pauses.</p>
             <label class="note" for="in-flatten">Type <span class="mono">FLATTEN</span> to confirm</label>
-            <div class="confirm">
+            <div class="ctl-row">
               <input id="in-flatten" autocomplete="off" spellcheck="false" autocapitalize="off">
               <button class="btn confirm" id="btn-flatten" type="button" disabled>Flatten now</button>
             </div>
@@ -87,7 +87,7 @@
             <h3>Stop bot</h3>
             <p class="note">Saves state and exits. It stays stopped until restarted from the Mac.</p>
             <label class="note" for="in-stop">Type <span class="mono">STOP</span> to confirm</label>
-            <div class="confirm">
+            <div class="ctl-row">
               <input id="in-stop" autocomplete="off" spellcheck="false" autocapitalize="off">
               <button class="btn confirm" id="btn-stop" type="button" disabled>Stop bot</button>
             </div>

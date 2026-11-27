@@ -8,7 +8,7 @@ import pytest
 from cryptobt.bot.loop import replay
 from cryptobt.config import COMMAND_POLL_SECONDS, PAPER_CAPITAL, STALE_ALERT_MINUTES
 from cryptobt.paper.feed import LiveFeed
-from cryptobt.paper.runner import PaperRunner
+from cryptobt.paper.runner import KEEP_DOWNTIME, PaperRunner
 from cryptobt.paper.store import PaperStore
 from tests.test_paper_feed import PRODUCTS, SYMS, FakeClient, FakeClock, day, no_funding, scaled_bars
 
@@ -209,6 +209,20 @@ def test_sleep_gap_logged_not_replayed(tmp_path, bars):
     snap = store.read_snapshot()
     assert snap["stats"]["uptime_pct"] == pytest.approx(100 * 3 / 12)
     assert any(n["kind"] == "downtime" for n in snap["needs_you"])
+    # the full gap record rides on the snapshot for the dashboard's downtime bands
+    assert snap["downtime_periods"] == [{"from": down[0]["from"], "to": down[0]["to"]}]
+
+
+def test_downtime_periods_capped(tmp_path, bars):
+    clock = FakeClock(T0)
+    runner, _, store = make_runner(tmp_path, bars, clock)
+    run_until(runner, clock, hm(95, 10, 30))
+    assert store.read_snapshot()["downtime_periods"] == []
+    gap = {"from": hm(95, 1).isoformat(), "to": hm(95, 2).isoformat(), "missed": 3}
+    runner.state["downtime"] = [dict(gap) for _ in range(KEEP_DOWNTIME)]
+    snap = runner.build_snapshot()
+    assert len(snap["downtime_periods"]) == KEEP_DOWNTIME == 200
+    assert snap["downtime_periods"][0] == {"from": gap["from"], "to": gap["to"]}
 
 
 def test_late_wake_waits_for_next_boundary(tmp_path, bars):
@@ -388,6 +402,7 @@ def test_snapshot_has_required_fields(tmp_path, bars):
               "exposure", "target_exposure", "stats", "events", "needs_you",
               "funding_available", "equity_series"):
         assert k in snap, k
+    assert snap["downtime_periods"] == []
     for k in ("return", "max_drawdown", "fees_paid", "funding_paid", "loss_limit_days",
               "uptime_pct"):
         assert k in snap["stats"], k

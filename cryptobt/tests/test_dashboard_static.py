@@ -226,3 +226,90 @@ def test_index_served_with_injected_key_meta(tmp_path):
                  "/static/fonts/Inter-SemiBold.ttf", "/static/fonts/JetBrainsMono-Regular.ttf"):
         st, _, data = app.handle("GET", path, {}, {"Host": HOST, **cookie}, b"", **kw)
         assert st == 200 and data, path
+
+
+def test_chart_bands_read_downtime_periods():
+    js = read("app.js")
+    assert "s?.downtime_periods" in js
+    # falls back to the downtime events when an older snapshot lacks the field
+    assert re.search(r"Array\.isArray\(periods\)\s*\?\s*periods\s*:", js)
+
+
+def test_confirm_class_only_means_the_amber_button():
+    html = read("index.html")
+    for tag in re.findall(r"<[a-z]+\b[^>]*\bclass=\"[^\"]*\bconfirm\b[^\"]*\"[^>]*>", html):
+        assert tag.startswith("<button") and "btn confirm" in tag, tag
+    for sel, _ in css_rules(read("app.css")):
+        for s in sel.split(","):
+            if re.search(r"\.confirm\b", s):
+                assert re.search(r"\.btn\.confirm\b", s), s
+    assert html.count('class="ctl-row"') == 3
+
+
+def test_controls_follow_up_details():
+    js, html = read("app.js"), read("index.html")
+    assert "PENDING_MS = 15000" in js  # pause/resume held until the state changes or 15 s
+    assert 'toISOString().slice(11, 19) + " UTC"' in js  # "updated" time in UTC
+    assert '<span id="ll-pct">3%</span>' in html and 's?.loss_limit' in js
+    assert '["Replay comparison", NA]' in js
+
+
+# Every research key app.js reads, by section. Each must exist in what research.payload
+# returns for the fixtures, and app.js must actually read it.
+RESEARCH_READS = {
+    "overview": {"": ["stages", "headline", "freeze"], "stages[]": ["label", "status"],
+                 "headline.s1_hp_trend": ["label", "passed", "values"],
+                 "headline.combination": ["label", "passed", "values"],
+                 "freeze": ["frozen_at", "commit", "sha256"]},
+    "strategies": {"": ["rows", "combination"],
+                   "rows[]": ["name", "status", "params", "variant_id", "validation",
+                              "n_variants"],
+                   "rows[].validation": ["checks", "values"],
+                   "combination": ["status", "weights", "fit_period"]},
+    "verdict": {"": ["rows"], "rows[]": ["name", "label", "passed", "checks", "values"]},
+    "data": {"": ["symbols", "basis"], "symbols.BTCUSDT": ["months", "first", "last"],
+             "basis": ["since", "status", "symbols"],
+             "basis.symbols.BTC": ["product_id", "mean_abs_bps", "p95_abs_bps", "n_days"]},
+    "costs_risk": {"": ["taker_fee_bps", "slippage_bps", "commission_bps",
+                        "commission_min_usd", "exchange_fee_usd", "cost_stress_multiplier",
+                        "target_vol", "gross_cap", "daily_loss_limit", "max_drawdown_limit",
+                        "paper_capital"]},
+    "readiness": {"": ["strategy", "params", "min_capital", "drawdown_500_ok",
+                       "reference_tracks", "capital_grid", "max_drawdown_limit",
+                       "generated_at", "runs", "checklist"],
+                  "runs[]": ["period", "capital", "reference", "total_return", "max_drawdown",
+                             "daily_sharpe", "fees_paid", "funding_paid", "loss_limit_days",
+                             "tracking"],
+                  "runs[].tracking": ["corr", "tracks"], "checklist[]": ["text", "status"]},
+}
+
+
+def _walk(obj, path):
+    for part in [p for p in path.split(".") if p]:
+        many = part.endswith("[]")
+        obj = obj[part[:-2]] if many else obj[part]
+        if many:
+            assert obj, f"{path}: empty list in the fixture payload"
+            obj = obj[0]
+    return obj
+
+
+def test_research_keys_match_payload(tmp_path):
+    from cryptobt.dashboard import research
+    cache = tmp_path / "data_cache" / "klines"
+    for sym in ("BTCUSDT", "ETHUSDT"):
+        (cache / sym).mkdir(parents=True)
+        (cache / sym / f"{sym}-15m-2024-01.zip").write_bytes(b"")
+    fixtures = Path(__file__).parent / "fixtures" / "dashboard"
+    payload = research.payload(fixtures, data_cache=tmp_path / "data_cache")
+    js = read("app.js")
+    for section, paths in RESEARCH_READS.items():
+        assert f"research?.{section}" in js, section
+        sec = payload[section]
+        assert isinstance(sec, dict), f"{section} is None for the fixtures"
+        for path, keys in paths.items():
+            node = _walk(sec, path)
+            assert isinstance(node, dict), (section, path)
+            for k in keys:
+                assert k in node, f"{section}.{path}.{k} not in research.payload"
+                assert re.search(rf"[.?]\b{k}\b|\"{k}\"", js), f"app.js never reads {k}"

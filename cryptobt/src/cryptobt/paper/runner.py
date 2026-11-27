@@ -453,6 +453,9 @@ class PaperRunner:
             "equity_series": [{"date": d, "equity": _num(v)}
                               for d, v in sorted(st["equity_series"].items())],
             "comparison": st.get("comparison"),
+            # every stored gap (capped at KEEP_DOWNTIME), for the chart's downtime bands
+            "downtime_periods": [{"from": g.get("from"), "to": g.get("to")}
+                                 for g in st.get("downtime", []) if isinstance(g, dict)],
         }
 
     def _needs_you(self, now: pd.Timestamp, status: str,

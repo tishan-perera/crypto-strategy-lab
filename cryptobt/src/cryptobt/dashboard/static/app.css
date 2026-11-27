@@ -216,8 +216,8 @@ svg{display:block;width:100%;height:auto;overflow:visible}
 /* Controls */
 .ctl-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
 .ctl{display:flex;flex-direction:column;gap:8px;border:1px solid var(--border);border-radius:var(--radius);padding:16px;min-width:0}
-.confirm{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-.confirm input{font:500 13px var(--font-mono);padding:6px 10px;border-radius:8px;border:1px solid var(--border-strong);background:var(--surface);color:var(--text);min-width:0;width:140px;max-width:100%;min-height:32px}
+.ctl-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.ctl-row input{font:500 13px var(--font-mono);padding:6px 10px;border-radius:8px;border:1px solid var(--border-strong);background:var(--surface);color:var(--text);min-width:0;width:140px;max-width:100%;min-height:32px}
 .ctl-result{font-size:13px;color:var(--text);min-height:20px;margin:16px 0 4px}
 .ctl-result:empty{margin:8px 0 0}
 
