@@ -345,6 +345,21 @@
     }).join("");
   }
 
+  function renderPositions(s) {
+    const rows = arr(s?.positions_detail).filter(isObj);
+    $("positions").innerHTML = rows.length
+      ? '<div class="tbl-wrap"><table><thead><tr><th>Coin</th><th class="r">Target</th><th class="r">Ideal</th><th class="r">Held</th><th class="r">Entry</th><th class="r">Mark</th><th class="r">Unrealised</th><th class="r">Last funding</th></tr></thead><tbody>' +
+        rows.map((r) => "<tr><td>" + esc(coin(r.symbol || "")) + '</td><td class="r num">' + pct(r.target_weight) +
+          '</td><td class="r num">' + (num(r.ideal_contracts) === null ? DASH : minus(fx(r.ideal_contracts, 2))) +
+          '</td><td class="r num">' + signedInt(r.contracts) +
+          '</td><td class="r num">' + (r.contracts ? usd(r.entry, 2) : DASH) +
+          '</td><td class="r num">' + usd(r.mark, 2) +
+          '</td><td class="r num">' + (r.contracts ? usdSigned(r.unrealized_usd, 2) : DASH) +
+          '</td><td class="r num">' + (num(r.last_funding_rate) === null ? DASH : minus(fx(r.last_funding_rate * 100, 4)) + "%") + "</td></tr>").join("") +
+        "</tbody></table></div>"
+      : '<p class="na-t">No positions yet.</p>';
+  }
+
   function renderSummary(s) {
     const stats = s?.stats;
     const cmp = s?.comparison;
@@ -395,6 +410,7 @@
     renderEvents(s);
     renderSummary(s);
     renderProtocol(s);
+    renderPositions(s);
     renderControls(st, s);
     const ll = num(s?.loss_limit);
     $("ll-pct").textContent = ll === null ? "3%" : pctU(ll, 0);
@@ -562,7 +578,22 @@
           cols.map((c) => { const x = checks[c]; const k = x === true ? "p" : x === false ? "f" : "l"; return '<td class="c"><span class="cell ' + k + '">' + (k === "p" ? "✓" : k === "f" ? "–" : "·") + "</span></td>"; }).join("") +
           '<td class="r num">' + fx(sh, 2) + '</td><td class="r num">' + pct(ret) + '</td><td class="r num">' + pctU(dd) + "</td><td>" + badge + "</td></tr>";
       }).join("") + "</tbody></table></div></section>";
+    arr(vd?.evidence).filter(isObj).forEach((e) => { h += evidenceCard(e); });
     return h;
+  }
+
+  // How strong the case for a passed strategy is, from numbers already recorded. Facts only.
+  function evidenceCard(e) {
+    const val = isObj(e.validation) ? e.validation : {};
+    const reg = isObj(e.regimes) ? e.regimes : {};
+    const rows = [
+      ["Holdout return · Sharpe", pct(e.holdout_total_return) + " · " + fx(e.holdout_sharpe, 2) + (num(e.buyhold_sharpe) !== null ? "<small>BTC buy and hold Sharpe " + fx(e.buyhold_sharpe, 2) + "</small>" : "")],
+      ["Deflated Sharpe (as reported)", fx(e.deflated_sharpe, 2) + "<small>over " + txt(num(e.n_trials)) + " variants of this strategy</small>"],
+      ["Variants tried across all strategies", txt(num(e.n_variants_total)) + (num(e.combination_deflated_sharpe) !== null ? "<small>the combination, judged over " + txt(num(e.combination_n_trials)) + ", had a deflated Sharpe of " + fx(e.combination_deflated_sharpe, 2) + "</small>" : "")],
+      ["2024 validation", pct(val.total_return) + " · worst drawdown " + pctU(val.max_drawdown)],
+    ].concat(Object.keys(reg).map((k) => ["Regime · " + esc(k), pct(reg[k])]));
+    return '<section class="card"><div class="card-h"><h2>Evidence · ' + txt(e.strategy) + "</h2><p>Recorded numbers only; nothing here is recomputed</p></div>" +
+      '<dl class="kv">' + rows.map((r) => "<dt>" + r[0] + "</dt><dd>" + r[1] + "</dd>").join("") + "</dl></section>";
   }
 
   function monthsBetween(a, b) {

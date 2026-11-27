@@ -810,3 +810,20 @@ def test_runner_records_running_commit(tmp_path, bars):
     runner.start()
     assert store.read_snapshot()["code_commit"] == "f" * 40
     assert store.events()[-1]["code_commit"] == "f" * 40
+
+
+def test_snapshot_positions_detail(tmp_path, bars):
+    clock = FakeClock(T0)
+    runner, _, store = make_runner(tmp_path, bars, clock)
+    run_until(runner, clock, P0 + BAR)
+    rows = {r["symbol"]: r for r in store.read_snapshot()["positions_detail"]}
+    assert set(rows) == set(SYMS)
+    ex = runner.exchange.to_state()
+    for s, r in rows.items():
+        assert r["contracts"] == ex["positions"][s]
+        if r["contracts"]:
+            assert r["entry"] == ex["entries"][s] and r["mark"] == ex["marks"][s]
+            from cryptobt.bot.contracts import spec_for
+            assert abs(r["unrealized_usd"] - r["contracts"] * spec_for(s).size
+                       * (r["mark"] - r["entry"])) < 1e-9
+        assert abs(round(r["ideal_contracts"]) - r["contracts"]) <= 1  # rounding, then the cap

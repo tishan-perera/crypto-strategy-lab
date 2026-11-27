@@ -550,6 +550,7 @@ class PaperRunner:
                                  for g in st.get("downtime", []) if isinstance(g, dict)],
         }
         snap["code_commit"] = st.get("code_commit")
+        snap["positions_detail"] = self._positions_detail(equity, ex_state, loop)
         snap["protocol"] = None
         if self.protocol_path is not None:
             proto, problem = paper_protocol.load(self.protocol_path)
@@ -565,6 +566,31 @@ class PaperRunner:
             if problem:
                 snap["needs_you"].append({"kind": "paper_test_protocol", "text": problem})
         return snap
+
+    def _positions_detail(self, equity: float, ex_state: dict, loop) -> list[dict]:
+        """Per coin: target weight, contracts before rounding, held, entry, mark, unrealised
+        profit and the last funding rate charged."""
+        rates = self.state.get("funding_rates") or {}
+        last_rate = {}
+        for t in sorted(rates):
+            for s, r in (rates[t] or {}).items():
+                last_rate[s] = r
+        out = []
+        for s, n in ex_state["positions"].items():
+            size = spec_for(s).size
+            mark = _num(ex_state["marks"].get(s))
+            entry = _num(ex_state["entries"].get(s))
+            w = _num(loop.target.get(s))
+            ideal = (w * equity / (size * mark)
+                     if w is not None and mark and math.isfinite(equity) else None)
+            out.append({
+                "symbol": s, "target_weight": w, "ideal_contracts": _num(ideal),
+                "contracts": int(n), "entry": entry if n else None, "mark": mark,
+                "unrealized_usd": (_num(n * size * (mark - entry))
+                                   if n and mark is not None and entry is not None else 0.0),
+                "last_funding_rate": _num(last_rate.get(s)),
+            })
+        return out
 
     def _needs_you(self, now: pd.Timestamp, status: str,
                    stale_since: pd.Timestamp | None) -> list[dict]:
