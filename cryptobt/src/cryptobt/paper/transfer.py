@@ -51,7 +51,13 @@ class ExportRefused(Exception):
 
 
 class ImportRefused(Exception):
-    """Import would be unsafe; the existing record (if any) is untouched."""
+    """Import would be unsafe. By default nothing was changed and the message ends by saying
+    so; pass ``nothing_changed=False`` when the message itself says where things are."""
+
+    def __init__(self, message: str, nothing_changed: bool = True):
+        if nothing_changed and "Nothing was changed." not in message:
+            message = f"{message} Nothing was changed."
+        super().__init__(message)
 
 
 def _utc_stamp() -> str:
@@ -417,7 +423,7 @@ def import_record(archive: Path, paper_dir: Path, head_has_commit: Callable[[str
                     f"directory back ({e2}). Nothing was deleted: the old directory is at "
                     f"{backup}. To recover by hand, run in Terminal: "
                     f"mv '{backup}' '{paper_dir}'  (first move aside anything now at "
-                    f"{paper_dir}). Then import again.") from None
+                    f"{paper_dir}). Then import again.", nothing_changed=False) from None
             raise ImportRefused(f"Couldn't move the new record into place ({e}). The old "
                                 "directory was put back. Nothing was changed.") from None
         tmp = None

@@ -167,8 +167,10 @@ def _paper_export(args, root: Path) -> int:
     print("Next steps:")
     print("  1. Keep the bot on this Mac stopped, so two Macs never run it at once.")
     print("  2. Copy the file to the new Mac (AirDrop or a USB drive).")
-    print("  3. On the new Mac, in the project folder, run this in Terminal:")
-    print(f"     python -m cryptobt paper import {path.name}")
+    print("  3. On the new Mac, run this in Terminal. Use the full path to the file after you copy it,")
+    print(f"     for example ~/Downloads/{path.name}:")
+    print("     cd <repo>/cryptobt")
+    print("     ../.venv/bin/python -m cryptobt paper import <full path to the copied file>")
     return 0
 
 
@@ -182,7 +184,6 @@ def _paper_import(args, root: Path) -> int:
                                  allow_commit_mismatch=args.allow_commit_mismatch)
     except ImportRefused as e:
         print(f"Import refused: {e}", file=sys.stderr)
-        print("Nothing was changed.", file=sys.stderr)
         return 1
     print(f"Imported the paper record to: {root / 'paper'}")
     print(f"{len(manifest['files'])} files verified. Paper start: {manifest.get('paper_start')}. "
@@ -192,11 +193,11 @@ def _paper_import(args, root: Path) -> int:
     if manifest.get("backup"):
         print(f"The previous contents of {root / 'paper'} were kept at: {manifest['backup']}")
     print("The bot logs the time since the last processed bar as downtime when it starts.")
-    print("Next steps, run these in Terminal:")
-    print("  python -m cryptobt paper install")
+    print("Next steps, run these in Terminal, from the cryptobt/ folder:")
+    print("  ../.venv/bin/python -m cryptobt paper install")
     for label in (launchd.BOT_LABEL, launchd.DASHBOARD_LABEL):
         print(f"  launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/{label}.plist")
-    print("  python -m cryptobt paper url")
+    print("  ../.venv/bin/python -m cryptobt paper url")
     return 0
 
 

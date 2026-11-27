@@ -3,3 +3,5 @@
 .venv/
 .uv-python/
 cryptobt/paper/
+/cryptobt/paper*/
+/cryptobt/.paper-import-*/

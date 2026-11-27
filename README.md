@@ -3,7 +3,7 @@
 AI-built research harness and paper-trading bot for crypto perpetual futures. Paper only.
 
 ![status: paper trading](https://img.shields.io/badge/status-paper_trading-14B8A6?labelColor=0B1F33)
-![tests: 571 passing](https://img.shields.io/badge/tests-571_passing-14B8A6?labelColor=0B1F33)
+![tests: 579 passing](https://img.shields.io/badge/tests-579_passing-14B8A6?labelColor=0B1F33)
 ![repo: private](https://img.shields.io/badge/repo-private-14B8A6?labelColor=0B1F33)
 
 ## What it is

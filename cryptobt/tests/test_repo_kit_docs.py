@@ -324,3 +324,28 @@ def test_git_tracks_no_secrets():
         assert not f.endswith("dashboard.key"), f
         assert ".venv/" not in f and not f.startswith(".venv"), f
         assert "data_cache/" not in f and not f.startswith("cryptobt/reports/"), f
+
+
+def test_backup_and_temp_folders_ignored():
+    paths = ["cryptobt/paper.bak-20261127T000000Z/dashboard.key",
+             "cryptobt/paper.failed-import/x",
+             "cryptobt/.paper-import-abc/x",
+             "cryptobt/paper/state.json"]
+    for p in paths:
+        try:
+            r = subprocess.run(["git", "check-ignore", "-q", p], cwd=ROOT, capture_output=True,
+                               timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            pytest.skip("git not available")
+        assert r.returncode == 0, f"{p} is not gitignored"
+    out = subprocess.run(["git", "ls-files", "-ci", "--exclude-standard"], cwd=ROOT,
+                         capture_output=True, text=True, timeout=30).stdout
+    assert out.strip() == "", out
+
+
+def test_requirements_lock_pins_core_deps():
+    lock = (Path(__file__).resolve().parents[1] / "requirements.lock").read_text().splitlines()
+    pinned = {l.split("==")[0].strip().lower() for l in lock if "==" in l}
+    for name in ("pandas", "numpy", "scipy", "statsmodels", "scikit-learn", "torch", "requests"):
+        assert name in pinned, name
+    assert not any(l.lower().startswith("cryptobt") or " @ " in l or "file://" in l for l in lock)

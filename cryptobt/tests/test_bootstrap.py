@@ -141,3 +141,15 @@ def test_fails_off_macos(env):
 def test_unknown_flag_rejected(env):
     r = _run(env, "--bogus")
     assert r.returncode != 0
+
+
+def test_install_uses_lock_as_constraint_when_present(env):
+    (env["root"] / "cryptobt" / "requirements.lock").write_text("numpy==1.0\n")
+    _exe(env["bin"] / "python3.12", "exit 0")
+    r = _run(env, "--dry-run")
+    assert _dry(r.stdout)[1] == (
+        'DRY: .venv/bin/python -m pip install -e "cryptobt[dev]" -c cryptobt/requirements.lock')
+    _exe(env["bin"] / "uv", "exit 0")
+    r = _run(env, "--dry-run")
+    assert _dry(r.stdout)[1] == ('DRY: uv pip install --python .venv/bin/python -e "cryptobt[dev]"'
+                                 ' -c cryptobt/requirements.lock')

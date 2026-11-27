@@ -439,3 +439,22 @@ def test_cli_export_refusal_is_plain(record, tmp_path, capsys):
     out = capsys.readouterr()
     assert "running" in out.out + out.err
     assert "Traceback" not in out.out + out.err
+
+
+def test_real_failed_rollback_message_omits_nothing_changed(record, tmp_path, monkeypatch):
+    paper, _ = record
+    archive = _export(paper, tmp_path)
+    dest = tmp_path / "new" / "paper"
+    dest.mkdir(parents=True)
+    (dest / "state.json").write_text('{"old": true}')
+    real = transfer._rename
+
+    def flaky(src, dst):
+        if Path(src).name.startswith(".paper-import-") or ".bak-" in Path(src).name:
+            raise OSError("disk full")
+        return real(src, dst)
+
+    monkeypatch.setattr(transfer, "_rename", flaky)
+    with pytest.raises(ImportRefused) as e:
+        import_record(archive, dest, head_has_commit=_yes, replace=True)
+    assert "Nothing was changed" not in str(e.value)

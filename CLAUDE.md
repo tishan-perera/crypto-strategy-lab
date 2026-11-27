@@ -113,10 +113,14 @@ Research commands (`develop`, `select`, `validate`, `combine`, `rehearse`, `basi
 - Specs go in `docs/specs/` and plans in `docs/superpowers/plans/`.
 - Tests never bind sockets and never touch the network. Inject fakes (see `paper/feed.py`, `setup_check.default_port_probe`).
 - Commits end with the Co-Authored-By line for the model that made them.
+- The live paper bot runs from this checkout as an editable install. Do development in a git worktree, and never switch branches or rebase in the main checkout while the bot runs.
+- Keep `python -m cryptobt` importable at every commit.
+- After code changes Tishan restarts the bot with `launchctl kickstart -k gui/$(id -u)/com.cryptobt.paper-bot`. Claude prints that command and doesn't run it.
+- Stage files by name; never `git add -A` or `git add .`.
 - Plain, specific copy. No hype, no investment advice, no invented metrics.
 - Sandbox notes. These need Tishan's approval or his own Terminal:
   - git writes (`git add`, `git commit`; never push without his go-ahead);
-  - network access: data.binance.vision, api.coinbase.com and PyPI;
+  - network access: data.binance.vision, api.coinbase.com, PyPI and github.com (the Python download);
   - binding local ports (the dashboard on 8791);
   - writing `~/Library/LaunchAgents` (so `paper install` goes to his Terminal).
 

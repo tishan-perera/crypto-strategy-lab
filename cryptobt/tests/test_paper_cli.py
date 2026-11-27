@@ -225,3 +225,59 @@ def test_start_with_no_saved_state(tmp_path, capsys):
 def test_dashboard_cannot_enqueue_start(tmp_path):
     with pytest.raises(ValueError):
         PaperStore(tmp_path / "paper").enqueue_command("start")
+
+
+def test_export_next_steps_use_venv_python_and_full_path(tmp_path, monkeypatch, capsys):
+    import types
+
+    from cryptobt.paper import transfer
+
+    out = tmp_path / "cryptobt-paper-X.tar.gz"
+    monkeypatch.setattr(transfer, "export_record", lambda *a, **k: out)
+    monkeypatch.setattr(cli, "_git_commit", lambda root: ("a" * 40, False))
+    assert cli._paper_export(types.SimpleNamespace(out=out), tmp_path) == 0
+    text = capsys.readouterr().out
+    assert "cd <repo>/cryptobt" in text
+    assert "../.venv/bin/python -m cryptobt paper import <full path to the copied file>" in text
+    assert "full path to the file after you copy it," in text
+    assert "for example ~/Downloads/cryptobt-paper-X.tar.gz" in text
+
+
+def test_import_next_steps_use_venv_python(tmp_path, monkeypatch, capsys):
+    import types
+
+    from cryptobt.paper import transfer
+
+    monkeypatch.setattr(transfer, "import_record", lambda *a, **k: {"files": {}, "commit": "c"})
+    args = types.SimpleNamespace(file=tmp_path / "f.tar.gz", replace=False, allow_commit_mismatch=False)
+    assert cli._paper_import(args, tmp_path) == 0
+    text = capsys.readouterr().out
+    assert "from the cryptobt/ folder" in text
+    assert "  ../.venv/bin/python -m cryptobt paper install" in text
+    assert "  ../.venv/bin/python -m cryptobt paper url" in text
+    assert "  python -m cryptobt" not in text
+
+
+def test_failed_rollback_refusal_does_not_claim_nothing_changed(tmp_path, monkeypatch, capsys):
+    import types
+
+    from cryptobt.paper import transfer
+
+    def boom(*a, **k):
+        raise transfer.ImportRefused("Couldn't move it. The old directory is at /x/paper.bak-1.",
+                                     nothing_changed=False)
+
+    monkeypatch.setattr(transfer, "import_record", boom)
+    args = types.SimpleNamespace(file=tmp_path / "f.tar.gz", replace=True, allow_commit_mismatch=False)
+    assert cli._paper_import(args, tmp_path) == 1
+    err = capsys.readouterr().err
+    assert "paper.bak-1" in err and "Nothing was changed" not in err
+
+
+def test_pre_change_refusals_say_nothing_was_changed(tmp_path, capsys):
+    import types
+
+    args = types.SimpleNamespace(file=tmp_path / "missing.tar.gz", replace=False, allow_commit_mismatch=False)
+    assert cli._paper_import(args, tmp_path) == 1
+    err = capsys.readouterr().err
+    assert err.count("Nothing was changed.") == 1

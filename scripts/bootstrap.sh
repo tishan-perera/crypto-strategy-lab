@@ -77,12 +77,20 @@ esac
 
 # 4. Install the package (also on reuse; picks up new dependencies)
 step "Install package"
+CONSTRAINT=""
+CONSTRAINT_DISP=""
+if [ -f cryptobt/requirements.lock ]; then
+  CONSTRAINT="-c cryptobt/requirements.lock"
+  CONSTRAINT_DISP=" -c cryptobt/requirements.lock"
+fi
 if command -v uv >/dev/null 2>&1; then
-  run 'uv pip install --python .venv/bin/python -e "cryptobt[dev]"' \
-    uv pip install --python "$PYBIN" -e "cryptobt[dev]" || fail "package install failed"
+  # shellcheck disable=SC2086
+  run "uv pip install --python .venv/bin/python -e \"cryptobt[dev]\"$CONSTRAINT_DISP" \
+    uv pip install --python "$PYBIN" -e "cryptobt[dev]" $CONSTRAINT || fail "package install failed"
 else
-  run '.venv/bin/python -m pip install -e "cryptobt[dev]"' \
-    "$PYBIN" -m pip install -e "cryptobt[dev]" || fail "package install failed"
+  # shellcheck disable=SC2086
+  run ".venv/bin/python -m pip install -e \"cryptobt[dev]\"$CONSTRAINT_DISP" \
+    "$PYBIN" -m pip install -e "cryptobt[dev]" $CONSTRAINT || fail "package install failed"
 fi
 ok
 

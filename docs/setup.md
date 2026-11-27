@@ -16,9 +16,10 @@ All `python -m cryptobt` commands run from the `cryptobt/` folder with the proje
 ### What you need first
 
 - **macOS.** The bot runs under launchd, so it is Mac only.
-- **Homebrew and `uv`.** Install `uv` with `brew install uv`. The script falls back to `python3.12 -m venv` if `uv` is missing, and stops with a clear message if neither exists.
+- **Homebrew and `uv`.** If Homebrew is missing, install it from https://brew.sh, or install `uv` without Homebrew with `curl -LsSf https://astral.sh/uv/install.sh | sh`. Then `brew install uv`. The script falls back to `python3.12 -m venv` if `uv` is missing, and stops with a clear message if neither exists.
 - **Chrome is not needed.** Nothing in the rebuild or the bot uses a browser except the dashboard, which any browser can open.
-- **The `gh` login.** The repo is private, so `gh` must be signed in to your GitHub account. Check with `gh auth status`. If it has expired, run `gh auth login` (or `gh auth refresh -h github.com`).
+- **The `gh` login.** The repo is private, so `gh` must be signed in to your GitHub account. Run `brew install gh`, then `gh auth login`. Check with `gh auth status`. If it has expired, run `gh auth login` (or `gh auth refresh -h github.com`).
+- **Python 3.12 download.** `uv venv -p 3.12` may download Python (from github.com), so the first run needs internet.
 - **Internet access** to PyPI (packages), data.binance.vision (research data) and api.coinbase.com (live prices for the paper bot).
 
 ### 1. Clone
@@ -41,7 +42,7 @@ It is safe to run again. It prints one line per step and stops at the first fail
 1. Checks it is on macOS.
 2. Finds Python 3.12 (`uv` first).
 3. Creates `.venv`.
-4. Installs the package with `pip install -e "cryptobt[dev]"`.
+4. Installs the package with `pip install -e "cryptobt[dev]"`, pinned to the versions in `cryptobt/requirements.lock` (a constraint file, so rebuilds get the same dependencies).
 5. Downloads the research data (`python -m cryptobt download`, about 38 MB, about 5 minutes). It skips months it already has.
 6. Runs the test suite.
 7. Runs `setup check`.
