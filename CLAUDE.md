@@ -18,7 +18,8 @@ Never break these:
 
 In practice:
 
-- Don't run `python -m cryptobt paper url`, and don't read or cat `cryptobt/paper/dashboard.key`. Hand `paper url` to Tishan's own Terminal.
+- Don't run `python -m cryptobt paper url` or `python -m cryptobt paper open` (both use the dashboard key), and don't read or cat `cryptobt/paper/dashboard.key`. Hand `paper open` or `paper url` to Tishan's own Terminal.
+- `cryptobt/paper_protocol.json` fixes the paper test in advance. Don't edit it or its `.sha256`; `setup check` verifies them.
 - `cryptobt/state/` is the committed frozen research. Don't edit or regenerate it; `setup check` verifies `freeze.json` against `freeze.sha256`.
 - Never invent numbers. Results quoted anywhere must come from `cryptobt/state/*.json` or `docs/whats-next.md`.
 
@@ -36,7 +37,7 @@ CLAUDE.md                 this file
 scripts/bootstrap.sh      rebuild in one go: venv, install, data, tests, setup check
 scripts/make_hero.py      builds docs/assets/ hero SVGs (type as paths)
 docs/setup.md             rebuild and move runbook
-docs/paper-trading.md     paper bot runbook: install, dashboard, Stop, logs
+docs/paper-trading.md     paper bot runbook: install, dashboard, Stop, logs, the 8-week paper test
 docs/whats-next.md        stage 3 replay results and what live trading would need
 docs/specs/               design specs
 docs/superpowers/plans/   implementation plans
@@ -55,8 +56,11 @@ cryptobt/                 the Python package (run commands from here)
     combine/              Kakushadze-Yu combination weights
     report/               HTML reports
     bot/                  the 15-minute bot loop, simulated Coinbase exchange, contracts, replay
-    paper/                live paper runner, Coinbase public client, store, lock, launchd, export/import
-    dashboard/            local dashboard on 127.0.0.1:8791 (separate process, reads paper files)
+    paper/                live paper runner, Coinbase public client, store, lock, launchd, export/import,
+                          paper-test protocol, daily target check, code version
+    dashboard/            local dashboard on 127.0.0.1:8791 (separate process, reads paper files,
+                          posts local Mac notifications for Needs you items)
+  paper_protocol.json     the fixed 8-week paper-test rules, with paper_protocol.sha256 (don't edit)
   tests/                  pytest suite
   state/                  committed frozen research (freeze.json, holdout_verdicts.json, replay.json, ...)
   paper/                  the live paper record and dashboard.key (ignored by git, never commit)
@@ -103,7 +107,12 @@ Tishan runs these (launchd normally does), or ask first. Starting a second bot b
 ../.venv/bin/python -m cryptobt paper dashboard --port 8791
 ```
 
-`paper url` prints the dashboard link with its key. Only Tishan runs it, in his own Terminal.
+`paper open` opens the dashboard in Chrome, logged in; `paper url` prints the link with its key. Both read the key, so only Tishan runs them, in his own Terminal:
+
+```
+../.venv/bin/python -m cryptobt paper open [--browser APP]
+../.venv/bin/python -m cryptobt paper url
+```
 
 Research commands (`develop`, `select`, `validate`, `combine`, `rehearse`, `basis`, `replay`) exist for the record. `freeze` and `holdout` are one-time steps and are done; never run them.
 
@@ -115,7 +124,7 @@ Research commands (`develop`, `select`, `validate`, `combine`, `rehearse`, `basi
 - Commits end with the Co-Authored-By line for the model that made them.
 - The live paper bot runs from this checkout as an editable install. Do development in a git worktree, and never switch branches or rebase in the main checkout while the bot runs.
 - Keep `python -m cryptobt` importable at every commit.
-- After code changes Tishan restarts the bot with `launchctl kickstart -k gui/$(id -u)/com.cryptobt.paper-bot`. Claude prints that command and doesn't run it.
+- After code changes Tishan restarts both agents with `launchctl kickstart -k gui/$(id -u)/com.cryptobt.paper-bot` and the same for `com.cryptobt.paper-dashboard` (Needs you flags code that changed since start). Claude prints these commands and doesn't run them.
 - Stage files by name; never `git add -A` or `git add .`.
 - Plain, specific copy. No hype, no investment advice, no invented metrics.
 - Sandbox notes. These need Tishan's approval or his own Terminal:

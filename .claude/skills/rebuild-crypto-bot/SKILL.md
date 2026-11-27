@@ -9,7 +9,7 @@ This skill follows `docs/setup.md`. Read it first; it is the source of truth. Se
 
 ## Rules for this skill
 
-- Never read, cat or print `cryptobt/paper/dashboard.key`, and never run `paper url` yourself. The link it prints contains the key.
+- Never read, cat or print `cryptobt/paper/dashboard.key`, and never run `paper url` or `paper open` yourself. Both use the key: `paper url` prints a link that contains it, and `paper open` hands that link to a browser.
 - Never run `launchctl`. Never push. Never delete a paper record or a `paper.bak-*` folder.
 - Never run `freeze` or `holdout`. The frozen research in `cryptobt/state/` comes from git.
 - Before each command you run, show Tishan the exact command and what it does, then run it.
@@ -25,7 +25,7 @@ Ask Tishan: "Is this a fresh rebuild on this Mac, or are you moving the running 
 
 ## Step 2: Rebuild (docs/setup.md, section A)
 
-Check the prerequisites in `docs/setup.md` A: macOS, Homebrew and `uv`, and the `gh` login (the repo is private). Chrome is not needed.
+Check the prerequisites in `docs/setup.md` A: macOS, Homebrew and `uv`, and the `gh` login (the repo is private). Chrome is optional: `paper open` uses it if it is there, else the default browser.
 
 Show, then run from the repo root:
 
@@ -43,7 +43,7 @@ Show, then run from `cryptobt/`:
 ../.venv/bin/python -m cryptobt setup check
 ```
 
-Use `--no-data` if the download was skipped. Every required item must PASS. If the freeze check fails, stop and tell Tishan: do not regenerate anything in `cryptobt/state/`.
+Use `--no-data` if the download was skipped. Every required item must PASS. If the freeze check fails, stop and tell Tishan: do not regenerate anything in `cryptobt/state/`. If the protocol check fails, stop too: do not edit `paper_protocol.json` or its `.sha256`; restore them from git.
 
 ## Step 4: Export on the old Mac (move only)
 
@@ -67,7 +67,7 @@ If an import was interrupted, follow "If an import is interrupted" in `docs/setu
 
 ## Step 6: Hand over the launch agents and the dashboard link
 
-Give Tishan the hand-off lines below for `paper install`, the `launchctl bootstrap` lines and `paper url`. Wait for him.
+Give Tishan the hand-off lines below for `paper install`, the `launchctl bootstrap` lines and `paper open` (the easier way in; `paper url` if he wants the link itself). Wait for him.
 
 ## Step 7: Final check
 
@@ -81,7 +81,7 @@ Claude never runs these. Give each one exactly, from `~/Crypto-Bot/cryptobt` unl
 - On the old Mac, `../.venv/bin/python -m cryptobt paper export` (writes `~/Desktop/cryptobt-paper-<UTC time>.tar.gz`).
 - The file copy to this Mac, by AirDrop or a USB drive.
 - On this Mac, `../.venv/bin/python -m cryptobt paper install`, then the two `launchctl bootstrap` lines it prints. Writing `~/Library/LaunchAgents` is blocked in the sandbox, which is why this is his step.
-- On this Mac, `../.venv/bin/python -m cryptobt paper url`, which prints the dashboard link with its key. He opens it in his browser.
+- On this Mac, `../.venv/bin/python -m cryptobt paper open`, the easier way: it opens the dashboard in Chrome (or his default browser), already logged in. Or `../.venv/bin/python -m cryptobt paper url`, which prints the dashboard link with its key for him to open himself.
 - Restoring a `paper.bak-*` folder after an interrupted import: first `../.venv/bin/python -m cryptobt paper uninstall` and its printed `launchctl bootout` lines to stop the bot if it is running, then the `mv` lines, then `../.venv/bin/python -m cryptobt paper status` and `setup check`, then `paper install` and the `launchctl bootstrap` lines again.
 - Removing a leftover `cryptobt/.paper-import-*` temp folder, once nothing is running.
 - Any `git push`.

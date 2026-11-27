@@ -226,8 +226,10 @@ def test_skill_frontmatter_and_human_steps():
     body = text[m.end():]
     hand = re.search(r"^## Tishan runs these in his own Terminal\n(.*?)(?=^## )", body, re.S | re.M)
     assert hand, "missing the hand-off section"
-    for step in ["paper install", "launchctl", "paper url", "paper export"]:
+    for step in ["paper install", "launchctl", "paper url", "paper open", "paper export"]:
         assert step in hand.group(1), step
+    rules = re.search(r"^## Rules for this skill\n(.*?)(?=^## )", body, re.S | re.M)
+    assert rules and "`paper url`" in rules.group(1) and "`paper open`" in rules.group(1)
     for phrase in ["scripts/bootstrap.sh", "paper import", "setup check", "docs/setup.md",
                    "dashboard.key", "never push"]:
         assert phrase in body.lower() if phrase == "never push" else phrase in body, phrase
@@ -235,6 +237,24 @@ def test_skill_frontmatter_and_human_steps():
     hand_text = hand.group(1)
     assert hand_text.index("paper uninstall", hand_text.index("Restoring")) < hand_text.index("`mv`")
     assert ".paper-import-" in hand_text
+
+
+def test_claude_md_keeps_key_commands_for_tishan():
+    """`paper url` and `paper open` both use the dashboard key: Claude never runs either."""
+    text = _read(CLAUDE_MD)
+    rules = text[text.index("## Hard rules"):text.index("## If asked to set up")]
+    assert "python -m cryptobt paper url" in rules and "python -m cryptobt paper open" in rules
+    commands = text[text.index("## Commands"):text.index("## Working conventions")]
+    tishan = commands[commands.index("only Tishan runs them"):]
+    assert "cryptobt paper open" in tishan and "cryptobt paper url" in tishan
+    assert "paper_protocol.json" in text
+
+
+def test_setup_md_offers_paper_open():
+    move = _read(SETUP_MD)
+    move = move[move.index("## B. Move the paper bot"):move.index("## C. Manual checks")]
+    assert "cryptobt paper open" in move
+    assert move.index("paper open") < move.index("setup check", move.index("paper open"))
 
 
 def test_setup_md_move_order_and_recovery():

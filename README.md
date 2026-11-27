@@ -3,7 +3,7 @@
 AI-built research harness and paper-trading bot for crypto perpetual futures. Paper only.
 
 ![status: paper trading](https://img.shields.io/badge/status-paper_trading-14B8A6?labelColor=0B1F33)
-![tests: 579 passing](https://img.shields.io/badge/tests-579_passing-14B8A6?labelColor=0B1F33)
+![tests: 625 passing](https://img.shields.io/badge/tests-625_passing-14B8A6?labelColor=0B1F33)
 ![repo: private](https://img.shields.io/badge/repo-private-14B8A6?labelColor=0B1F33)
 
 ## What it is
@@ -17,6 +17,7 @@ A strategy lab built with Claude Code: it researched candidate strategies on Bin
 - **Frozen strategy.** The settings that passed the holdout are committed in `cryptobt/state/` and checked by sha256. Nothing re-tunes them.
 - **Dashboard locked to this Mac.** It listens on 127.0.0.1 only and needs a key that never leaves the machine.
 - **One Mac at a time.** The paper record moves between Macs through a checked export and import; it never runs in two places.
+- **Fixed paper test.** The 8-week (56-day) paper test and its pass checks were set in advance in `cryptobt/paper_protocol.json`, which is checked by sha256. At the end the dashboard asks for a review.
 - **A human decides.** Going live is not built. It would need Tishan's explicit approval, and the steps it would take are listed in [docs/whats-next.md](docs/whats-next.md).
 
 ## How it works

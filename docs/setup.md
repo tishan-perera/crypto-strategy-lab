@@ -17,7 +17,7 @@ All `python -m cryptobt` commands run from the `cryptobt/` folder with the proje
 
 - **macOS.** The bot runs under launchd, so it is Mac only.
 - **Homebrew and `uv`.** If Homebrew is missing, install it from https://brew.sh, or install `uv` without Homebrew with `curl -LsSf https://astral.sh/uv/install.sh | sh`. Then `brew install uv`. The script falls back to `python3.12 -m venv` if `uv` is missing, and stops with a clear message if neither exists.
-- **Chrome is not needed.** Nothing in the rebuild or the bot uses a browser except the dashboard, which any browser can open.
+- **Chrome is optional.** Nothing in the rebuild or the bot uses a browser except the dashboard, which any browser can open. `paper open` opens it in Google Chrome, or your default browser if Chrome is missing.
 - **The `gh` login.** The repo is private, so `gh` must be signed in to your GitHub account. Run `brew install gh`, then `gh auth login`. Check with `gh auth status`. If it has expired, run `gh auth login` (or `gh auth refresh -h github.com`).
 - **Python 3.12 download.** `uv venv -p 3.12` may download Python (from github.com), so the first run needs internet.
 - **Internet access** to PyPI (packages), data.binance.vision (research data) and api.coinbase.com (live prices for the paper bot).
@@ -69,7 +69,8 @@ It is read-only and prints PASS or FAIL for each item. These must pass:
 - the venv and package import;
 - the frozen strategy: `state/freeze.json` matches its recorded sha256;
 - `state/holdout_verdicts.json` shows `s1_hp_trend` as a pass;
-- the data cache is present (waived with `--no-data`).
+- the data cache is present (waived with `--no-data`);
+- the paper-test protocol: `paper_protocol.json` matches `paper_protocol.sha256`, so the 8-week test's rules are the ones fixed in advance.
 
 These are for information and never fail the check: the launch agents are installed, a paper record exists, and port 8791 is free or held by the dashboard.
 
@@ -98,7 +99,7 @@ To start paper trading from day 1 on this Mac, follow [paper-trading.md](paper-t
    ../.venv/bin/python -m cryptobt paper export
    ```
 
-   It writes `~/Desktop/cryptobt-paper-<UTC time>.tar.gz`, or the path you give with `--out FILE`. It refuses if the bot is still running, or if a dashboard command is still waiting in `paper/commands/inbox/`. The file holds the whole record except the dashboard key, the lock and the plain-text logs. `logs/events.jsonl` is kept. It records the git commit too.
+   It writes `~/Desktop/cryptobt-paper-<UTC time>.tar.gz`, or the path you give with `--out FILE`. It refuses if the bot is still running, or if a dashboard command is still waiting in `paper/commands/inbox/`. The file holds the whole record except the dashboard key, the lock, the plain-text logs and `alerts.json` (the notifications this Mac already showed; the new Mac shows the open ones again). `logs/events.jsonl` is kept. It records the git commit too.
 
 3. **Copy the file** to the new Mac with AirDrop or a USB drive.
 
@@ -133,10 +134,10 @@ To start paper trading from day 1 on this Mac, follow [paper-trading.md](paper-t
 4. **Open the dashboard.**
 
    ```
-   ../.venv/bin/python -m cryptobt paper url
+   ../.venv/bin/python -m cryptobt paper open
    ```
 
-   It prints the dashboard link with this Mac's key. Open it in your browser. Don't paste the link anywhere else.
+   It opens the dashboard in Google Chrome (or your default browser), already logged in with this Mac's key. If you'd rather copy the link yourself, `../.venv/bin/python -m cryptobt paper url` prints it. Don't paste the link anywhere else.
 
 5. **Check everything.**
 

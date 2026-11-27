@@ -32,9 +32,11 @@ cd ~/Crypto-Bot/cryptobt
 
 This opens the dashboard in Google Chrome, already logged in. Use `--browser "Safari"` (any macOS app name) for another browser. If no browser can be opened, it prints the link instead. The login lasts 30 days in that browser, so a browser restart doesn't log you out.
 
-To copy the link instead, run `paper url`. Use it exactly as printed, with `127.0.0.1`: a login on `localhost` doesn't carry over. The page is only reachable from this Mac. The key is stored in `cryptobt/paper/dashboard.key`, and it is never written to a log file.
+To copy the link instead, run `paper url`. Use it exactly as printed, with `127.0.0.1`: a login on `localhost` doesn't carry over. The page is served on 127.0.0.1:8791 and is only reachable from this Mac. The key is stored in `cryptobt/paper/dashboard.key`, and it is never written to a log file.
 
 If you see "This browser isn't logged in", run `paper open` again.
+
+`paper open` and `paper url` both use the key, so run them in your own Terminal. Claude Code never runs them; it gives you the line to run.
 
 `paper dashboard` serves the page from a Terminal window, for when the login agent isn't installed. If the agent already runs it, `paper dashboard` says so and prints the link.
 
@@ -110,8 +112,13 @@ Everything is in `cryptobt/paper/`:
 - `logs/events.jsonl`: what the bot did, including pretend fills, downtime and every command.
 - `logs/run.log` and `logs/dashboard.log`: what each program printed, including errors.
 - `state.json`, `snapshot.json` and `bars/`: the saved state, the dashboard's data and the stored price bars.
+- `alerts.json`: which Needs you notifications this Mac has already posted.
 
 This folder is not committed to git.
+
+## Moving to another Mac, or rebuilding
+
+Follow [setup.md](setup.md): section A rebuilds the repo on a Mac, section B moves this paper record with `paper export` and `paper import`. Only one Mac runs the bot at a time, so stop it here first. The export carries the whole record except the dashboard key, the lock, `logs/run.log`, `logs/dashboard.log` and `alerts.json`; the new Mac makes its own key and posts any open Needs you items again. `../.venv/bin/python -m cryptobt setup check` then confirms the new Mac, including that `paper_protocol.json` still matches its sha256.
 
 ## Uninstall
 
