@@ -9,8 +9,10 @@ Never archived: ``dashboard.key`` (and any leftover key temp file), ``bot.lock``
 Import never leaves a half-written record. It unpacks into a temp directory next to the
 destination, verifies every checksum, checks that the saved state loads with this code (the
 same restore calls ``PaperRunner.start`` makes, on a throwaway loop with no market data), and
-only then renames the temp directory into place. ``replace`` first renames the old record to
-``<name>.bak-<UTC timestamp>``; nothing is deleted.
+only then renames the temp directory into place. Whatever was at the destination (a record,
+which needs ``replace``, or leftovers such as a key, a stale lock or logs) is first renamed to
+``<name>.bak-<UTC timestamp>``; nothing is deleted. The destination Mac's own dashboard key is
+carried into the new record, so its bookmarked dashboard link keeps working.
 """
 from __future__ import annotations
 
@@ -33,6 +35,15 @@ MANIFEST = "MANIFEST.json"
 PREFIX = "paper"
 _SHA = re.compile(r"[0-9a-f]{64}")
 _COMMIT = re.compile(r"[0-9a-f]{7,64}")
+# top-level state keys PaperRunner.start / run_once index directly (runner.py); the rest of
+# the state is filled with setdefault or read with .get, so it may be absent
+REQUIRED_STATE_KEYS = (
+    "paper_start", "last_opened", "last_closed", "downtime", "loop", "exchange", "symbols",
+    "start_capital", "applied_command_ids", "processed_bars", "fills_logged",
+    "last_target_logged", "loss_limit_logged", "peak_equity", "max_drawdown", "equity_series",
+    "stale_since", "resume_after_flatten", "last_check",
+)
+_rename = os.rename  # one seam, so tests can make the final rename fail
 
 
 class ExportRefused(Exception):
@@ -83,6 +94,10 @@ def _collect(paper_dir: Path) -> list[tuple[str, Path]]:
     return out
 
 
+def _pending(inbox: Path) -> list[str]:
+    return sorted(p.name for p in inbox.iterdir()) if inbox.is_dir() else []
+
+
 def export_record(paper_dir: Path, out: Path, commit: str, dirty: bool) -> Path:
     """Write the record at ``paper_dir`` to the ``.tar.gz`` at ``out`` and return ``out``.
 
@@ -102,7 +117,7 @@ def export_record(paper_dir: Path, out: Path, commit: str, dirty: bool) -> Path:
             "python -m cryptobt paper uninstall prints the commands. Then export again.")
     try:
         inbox = paper_dir / "commands" / "inbox"
-        pending = sorted(p.name for p in inbox.iterdir()) if inbox.is_dir() else []
+        pending = _pending(inbox)
         if pending:
             raise ExportRefused(
                 f"{len(pending)} pending command(s) in commands/inbox/. Start the bot once so "
@@ -150,9 +165,15 @@ def export_record(paper_dir: Path, out: Path, commit: str, dirty: bool) -> Path:
             with tempfile.TemporaryDirectory(dir=out.parent, prefix=".verify-") as check:
                 try:
                     _unpack(tmp, Path(check))  # read back: every file present and matching
-                except ImportRefused as e:
+                except (ImportRefused, OSError) as e:
                     raise ExportRefused(f"The new archive failed its own check: {e}") from None
             os.replace(tmp, out)
+            if _pending(inbox):  # the dashboard queued a command while we were writing
+                out.unlink(missing_ok=True)
+                raise ExportRefused(
+                    "A command arrived in commands/inbox/ during the export, so the archive was "
+                    "deleted. Start the bot once so it applies the command, stop it, then export "
+                    "again.")
         except BaseException:
             tmp.unlink(missing_ok=True)
             raise
@@ -273,8 +294,19 @@ def _dry_run_restore(state_path: Path) -> None:
 
     try:
         saved = json.loads(state_path.read_text(encoding="utf-8"))
+        if not isinstance(saved, dict):
+            raise ValueError("state.json does not hold a saved state")
+        missing = [k for k in REQUIRED_STATE_KEYS if k not in saved]
+        if missing:
+            raise ValueError(f"state.json lacks {', '.join(missing)}")
         feed = LiveFeed(_NoMarketData(), PAPER_PRODUCTS)
         symbols = list(feed.symbols)
+        if symbols != list(PAPER_PRODUCTS):  # as PaperRunner.start checks the feed
+            raise ValueError(f"feed symbols {symbols} differ from PAPER_PRODUCTS "
+                             f"{list(PAPER_PRODUCTS)}")
+        if list(saved["symbols"]) != symbols:
+            raise ValueError(f"saved symbols {saved['symbols']} differ from PAPER_PRODUCTS "
+                             f"{symbols}")
         exchange = SimulatedExchange.from_state(saved["exchange"], symbols=symbols)
         loop = BotLoop(None, feed, exchange)
         loop.restore(saved["loop"])
@@ -284,21 +316,31 @@ def _dry_run_restore(state_path: Path) -> None:
                             f"{e}). Update this clone to the code the record was made with.") from None
 
 
-def _has_files(d: Path) -> bool:
-    return any(not p.is_dir() or p.is_symlink() for p in d.rglob("*"))
-
-
-def _remove_empty_tree(d: Path) -> None:
-    """Remove a directory tree that holds only empty directories (never a file)."""
-    for p in sorted(d.rglob("*"), key=lambda q: len(q.parts), reverse=True):
-        p.rmdir()
-    d.rmdir()
+def _carry_key(src_dir: Path, dest_dir: Path) -> None:
+    """Copy this Mac's dashboard key into the new record (same bytes, mode 0600), so the
+    bookmarked dashboard link keeps working. A symlinked or missing key is not carried."""
+    key = src_dir / "dashboard.key"
+    if key.is_symlink() or not key.is_file():
+        return
+    data = key.read_bytes()
+    fd = os.open(dest_dir / "dashboard.key", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                 0o600)
+    with os.fdopen(fd, "wb") as f:
+        os.fchmod(f.fileno(), 0o600)
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
 
 
 def import_record(archive: Path, paper_dir: Path, head_has_commit: Callable[[str], bool],
                   replace: bool = False, allow_commit_mismatch: bool = False) -> dict:
     """Restore the record in ``archive`` to ``paper_dir`` and return its manifest, plus a
-    ``backup`` key: the path the old record was renamed to, or None.
+    ``backup`` key: the path the old directory was renamed to, or None.
+
+    A record exists when ``paper_dir/state.json`` exists; then ``replace`` is needed. Whatever
+    was at ``paper_dir`` before (a record, or leftovers such as a key, a stale lock or logs) is
+    renamed to ``<name>.bak-<UTC>``, never deleted. This Mac's ``dashboard.key`` is carried into
+    the new record. The bot lock is held for the whole import.
 
     Refuses (leaving ``paper_dir`` untouched) on a checksum mismatch, a missing or unexpected
     file, a state this code can't load, a running bot, an existing record without ``replace``,
@@ -306,24 +348,29 @@ def import_record(archive: Path, paper_dir: Path, head_has_commit: Callable[[str
     archive, paper_dir = Path(archive), Path(paper_dir)
     if not archive.is_file():
         raise ImportRefused(f"{archive} does not exist.")
+    if paper_dir.is_symlink() or (paper_dir.exists() and not paper_dir.is_dir()):
+        raise ImportRefused(f"{paper_dir} is not a plain directory (a link or a file). Move it "
+                            "aside by hand, then import again. Nothing was changed.")
     parent = paper_dir.parent
     parent.mkdir(parents=True, exist_ok=True)
-
-    lock = None
-    if (paper_dir / "bot.lock").exists():
-        lock = take_lock(paper_dir)
-        if lock is None:
-            raise ImportRefused("A paper bot is running here (it holds paper/bot.lock). Stop it "
-                                "first: python -m cryptobt paper uninstall prints the commands.")
+    existed = paper_dir.exists()
+    created_lock = not (paper_dir / "bot.lock").exists()
+    # held throughout: a paper run starting mid-import finds the lock taken and exits
+    lock = take_lock(paper_dir)
+    if lock is None:
+        raise ImportRefused("A paper bot is running here (it holds paper/bot.lock). Stop it "
+                            "first: python -m cryptobt paper uninstall prints the commands.")
     tmp = None
+    done = False
     try:
-        exists = paper_dir.is_symlink() or (paper_dir.exists() and
-                                            (not paper_dir.is_dir() or _has_files(paper_dir)))
-        if exists and not replace:
+        if (paper_dir / "state.json").exists() and not replace:
             raise ImportRefused(f"A paper record already exists at {paper_dir}. To keep it as a "
                                 "backup and import over it, run the import again with --replace.")
-        tmp = Path(tempfile.mkdtemp(prefix=f".{paper_dir.name}-import-", dir=parent))
-        manifest = _unpack(archive, tmp)
+        try:
+            tmp = Path(tempfile.mkdtemp(prefix=f".{paper_dir.name}-import-", dir=parent))
+            manifest = _unpack(archive, tmp)
+        except OSError as e:
+            raise ImportRefused(f"Couldn't unpack the archive ({e}). Nothing was changed.") from None
         _dry_run_restore(tmp / "state.json")
 
         commit = manifest.get("commit")
@@ -335,25 +382,56 @@ def import_record(archive: Path, paper_dir: Path, head_has_commit: Callable[[str
                 "not contain. The code may differ from the code that made the record. Fix it by "
                 "pulling that commit (git pull), or, if you are sure, run the import again with "
                 "--allow-commit-mismatch.")
+        try:
+            _carry_key(paper_dir, tmp)
+        except OSError as e:
+            raise ImportRefused(f"Couldn't copy this Mac's dashboard key ({e}). "
+                                "Nothing was changed.") from None
 
         backup = None
-        if exists:
+        leftovers = [p for p in paper_dir.rglob("*")
+                     if not (p.is_dir() and not p.is_symlink())]
+        ours_only = (not existed and created_lock
+                     and leftovers == [paper_dir / "bot.lock"])
+        if ours_only:
+            # the directory and its empty bot.lock are the ones this import just made
+            (paper_dir / "bot.lock").unlink()
+            paper_dir.rmdir()
+        else:
             backup = parent / f"{paper_dir.name}.bak-{_utc_stamp()}"
             if backup.exists() or backup.is_symlink():
-                raise ImportRefused(f"{backup} already exists; wait a second and try again.")
-            os.rename(paper_dir, backup)
-        elif paper_dir.exists():
-            _remove_empty_tree(paper_dir)  # empty directories only: not a record
+                raise ImportRefused(f"{backup} already exists; wait a second and try again. "
+                                    "Nothing was changed.")
+            _rename(paper_dir, backup)
         try:
-            os.rename(tmp, paper_dir)
-        except BaseException:
-            if backup is not None:
-                os.rename(backup, paper_dir)  # put the old record back
-            raise
+            _rename(tmp, paper_dir)
+        except OSError as e:
+            if backup is None:
+                raise ImportRefused(f"Couldn't move the new record into place ({e}). "
+                                    "Nothing was changed.") from None
+            try:
+                _rename(backup, paper_dir)  # put the old directory back
+            except OSError as e2:
+                raise ImportRefused(
+                    f"Couldn't move the new record into place ({e}), and couldn't put the old "
+                    f"directory back ({e2}). Nothing was deleted: the old directory is at "
+                    f"{backup}. To recover by hand, run in Terminal: "
+                    f"mv '{backup}' '{paper_dir}'  (first move aside anything now at "
+                    f"{paper_dir}). Then import again.") from None
+            raise ImportRefused(f"Couldn't move the new record into place ({e}). The old "
+                                "directory was put back. Nothing was changed.") from None
         tmp = None
+        done = True
         return {**manifest, "backup": None if backup is None else str(backup)}
     finally:
         if tmp is not None:
             shutil.rmtree(tmp, ignore_errors=True)  # our own temp dir, never a record
-        if lock is not None:
-            lock.close()
+        if not done and created_lock:
+            # a refused import leaves no trace: remove the lock file (and directory) it made
+            try:
+                (paper_dir / "bot.lock").unlink()
+                if not existed:
+                    paper_dir.rmdir()
+            except OSError:
+                pass
+        lock.close()

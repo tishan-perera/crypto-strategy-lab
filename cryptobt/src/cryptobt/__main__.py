@@ -190,7 +190,7 @@ def _paper_import(args, root: Path) -> int:
     print(f"Exported from commit {manifest.get('commit')}"
           + (" (with uncommitted changes)." if manifest.get("dirty") else "."))
     if manifest.get("backup"):
-        print(f"The old record was kept at: {manifest['backup']}")
+        print(f"The previous contents of {root / 'paper'} were kept at: {manifest['backup']}")
     print("The bot logs the time since the last processed bar as downtime when it starts.")
     print("Next steps, run these in Terminal:")
     print("  python -m cryptobt paper install")

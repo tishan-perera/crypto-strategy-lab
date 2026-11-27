@@ -8,7 +8,9 @@ from pathlib import Path
 import pytest
 
 from cryptobt import __main__ as cli
+from cryptobt.paper import transfer
 from cryptobt.paper.lock import take_lock
+from cryptobt.paper.store import PaperStore
 from cryptobt.paper.transfer import ExportRefused, ImportRefused, export_record, import_record
 from tests.test_paper_feed import FakeClock
 from tests.test_paper_runner import T0, hm, make_runner, run_until, scaled_bars
@@ -202,7 +204,9 @@ def test_import_replace_backs_up_old_record(record, tmp_path):
     result = import_record(archive, dest, head_has_commit=_yes, replace=True)
     backups = list((tmp_path / "new").glob("paper.bak-*"))
     assert len(backups) == 1
-    assert _files(backups[0]) == {"state.json": b'{"old": true}', "dashboard.key": b"oldkey"}
+    old = _files(backups[0])
+    assert old.pop("bot.lock", b"") == b""  # the lock this import took
+    assert old == {"state.json": b'{"old": true}', "dashboard.key": b"oldkey"}
     assert result["backup"] == str(backups[0])
     assert _files(dest)["state.json"] == (paper / "state.json").read_bytes()
     assert re.fullmatch(r"paper\.bak-\d{8}T\d{6}Z", backups[0].name)
@@ -212,9 +216,138 @@ def test_import_into_empty_tree_needs_no_replace(record, tmp_path):
     paper, _ = record
     archive = _export(paper, tmp_path)
     dest = tmp_path / "new" / "paper"
-    (dest / "commands" / "inbox").mkdir(parents=True)  # dirs only, no files: not a record
-    import_record(archive, dest, head_has_commit=_yes)
+    (dest / "commands" / "inbox").mkdir(parents=True)  # dirs only, no state.json: not a record
+    result = import_record(archive, dest, head_has_commit=_yes)
     assert (dest / "state.json").exists()
+    assert (Path(result["backup"]) / "commands" / "inbox").is_dir()  # moved aside, not deleted
+
+
+def test_import_into_fresh_location_makes_no_backup(record, tmp_path):
+    paper, _ = record
+    dest = tmp_path / "new" / "paper"
+    result = import_record(_export(paper, tmp_path), dest, head_has_commit=_yes)
+    assert result["backup"] is None
+    assert sorted(p.name for p in (tmp_path / "new").iterdir()) == ["paper"]
+    assert not (dest / "bot.lock").exists() and not (dest / "dashboard.key").exists()
+
+
+def test_import_into_key_only_dir_keeps_key(record, tmp_path):
+    paper, _ = record
+    archive = _export(paper, tmp_path)
+    dest = tmp_path / "new" / "paper"
+    key = PaperStore(dest).key()  # e.g. paper url ran on the new Mac before the import
+    result = import_record(archive, dest, head_has_commit=_yes)
+    assert (dest / "dashboard.key").read_text() == key
+    assert (dest / "dashboard.key").stat().st_mode & 0o777 == 0o600
+    assert (dest / "state.json").read_bytes() == (paper / "state.json").read_bytes()
+    assert (Path(result["backup"]) / "dashboard.key").read_text() == key
+
+
+def test_import_into_stale_lock_only_dir_without_replace(record, tmp_path):
+    paper, _ = record
+    archive = _export(paper, tmp_path)
+    dest = tmp_path / "new" / "paper"
+    take_lock(dest).close()  # a stale, unlocked bot.lock and nothing else
+    (dest / "logs").mkdir()
+    (dest / "logs" / "run.log").write_text("old log\n")
+    result = import_record(archive, dest, head_has_commit=_yes)
+    assert (dest / "state.json").exists()
+    assert not (dest / "bot.lock").exists() and not (dest / "logs" / "run.log").exists()
+    assert _files(Path(result["backup"])) == {"bot.lock": b"", "logs/run.log": b"old log\n"}
+
+
+def test_replace_keeps_destination_key(record, tmp_path):
+    paper, key_src = record
+    archive = _export(paper, tmp_path)
+    dest = tmp_path / "new" / "paper"
+    dest_store = PaperStore(dest)
+    dest_store.save_state({"old": True})
+    key = dest_store.key()
+    assert key != key_src
+    result = import_record(archive, dest, head_has_commit=_yes, replace=True)
+    assert (dest / "dashboard.key").read_text() == key
+    assert (dest / "dashboard.key").stat().st_mode & 0o777 == 0o600
+    assert json.loads((Path(result["backup"]) / "state.json").read_text()) == {"old": True}
+
+
+def test_failed_swap_puts_old_record_back(record, tmp_path, monkeypatch):
+    paper, _ = record
+    archive = _export(paper, tmp_path)
+    dest = tmp_path / "new" / "paper"
+    dest.mkdir(parents=True)
+    (dest / "state.json").write_text('{"old": true}')
+    real = transfer._rename
+
+    def flaky(src, dst):
+        if Path(src).name.startswith(".paper-import-"):
+            raise OSError("disk full")
+        return real(src, dst)
+
+    monkeypatch.setattr(transfer, "_rename", flaky)
+    with pytest.raises(ImportRefused, match="put back"):
+        import_record(archive, dest, head_has_commit=_yes, replace=True)
+    assert _files(dest) == {"state.json": b'{"old": true}'}
+    assert sorted(p.name for p in (tmp_path / "new").iterdir()) == ["paper"]
+
+
+def test_failed_rollback_names_backup(record, tmp_path, monkeypatch):
+    paper, _ = record
+    archive = _export(paper, tmp_path)
+    dest = tmp_path / "new" / "paper"
+    dest.mkdir(parents=True)
+    (dest / "state.json").write_text('{"old": true}')
+    real = transfer._rename
+
+    def flaky(src, dst):
+        if Path(src).name.startswith(".paper-import-") or ".bak-" in Path(src).name:
+            raise OSError("disk full")
+        return real(src, dst)
+
+    monkeypatch.setattr(transfer, "_rename", flaky)
+    with pytest.raises(ImportRefused) as e:
+        import_record(archive, dest, head_has_commit=_yes, replace=True)
+    backups = list((tmp_path / "new").glob("paper.bak-*"))
+    assert len(backups) == 1
+    assert str(backups[0]) in str(e.value) and "mv '" in str(e.value)
+    assert json.loads((backups[0] / "state.json").read_text()) == {"old": True}
+
+
+def test_import_unpack_oserror_is_refusal(record, tmp_path, monkeypatch):
+    paper, _ = record
+    archive = _export(paper, tmp_path)
+
+    def boom(a, d):
+        raise OSError("name clash")
+
+    monkeypatch.setattr(transfer, "_unpack", boom)
+    dest = tmp_path / "new" / "paper"
+    with pytest.raises(ImportRefused, match="Nothing was changed"):
+        import_record(archive, dest, head_has_commit=_yes)
+    assert list((tmp_path / "new").iterdir()) == []
+
+
+def test_import_refuses_state_missing_runner_keys(record, tmp_path):
+    paper, _ = record
+    state = json.loads((paper / "state.json").read_text())
+    del state["downtime"]
+    (paper / "state.json").write_text(json.dumps(state))
+    with pytest.raises(ImportRefused, match="downtime"):
+        import_record(_export(paper, tmp_path), tmp_path / "new" / "paper", head_has_commit=_yes)
+    assert list((tmp_path / "new").iterdir()) == []
+
+
+def test_export_deletes_archive_if_command_arrives(record, tmp_path, monkeypatch):
+    paper, _ = record
+    real = transfer._unpack
+
+    def unpack_and_enqueue(a, d):
+        PaperStore(paper).enqueue_command("pause")  # the dashboard, mid-export
+        return real(a, d)
+
+    monkeypatch.setattr(transfer, "_unpack", unpack_and_enqueue)
+    with pytest.raises(ExportRefused, match="during the export"):
+        _export(paper, tmp_path)
+    assert list((tmp_path / "out").iterdir()) == []
 
 
 def test_import_refuses_while_bot_running(record, tmp_path):
@@ -224,7 +357,7 @@ def test_import_refuses_while_bot_running(record, tmp_path):
     held = take_lock(dest)
     try:
         with pytest.raises(ImportRefused, match="running"):
-            import_record(archive, dest, head_has_commit=_yes, replace=True)
+            import_record(archive, dest, head_has_commit=_yes)
     finally:
         held.close()
     assert _files(dest) == {"bot.lock": b""}
