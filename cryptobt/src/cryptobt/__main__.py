@@ -179,7 +179,7 @@ def _paper(args, root: Path) -> int:
             print(f"Dashboard running on 127.0.0.1:{args.port}. "
                   "Get the link with: python -m cryptobt paper url", flush=True)
         try:
-            server.serve(port=args.port, store=store, state_dir=root / "state")
+            server.serve(port=args.port, store=store, state_dir=root / "state", alerts=True)
         except OSError as e:
             if e.errno != errno.EADDRINUSE:
                 raise

@@ -77,7 +77,9 @@ def make_handler(*, store, state_dir: Path, static_dir: Path, port: int):
 
 
 def serve(port: int = DASHBOARD_PORT, store=None, state_dir: Path = DEFAULT_STATE_DIR,
-          static_dir: Path = DEFAULT_STATIC_DIR) -> None:
+          static_dir: Path = DEFAULT_STATIC_DIR, alerts: bool = False) -> None:
+    """Serve until killed. ``alerts`` starts the local Needs-you notifier, only once the port
+    is bound, so a second copy that can't bind never posts duplicates."""
     if store is None:
         from cryptobt.paper.store import PaperStore
 
@@ -85,4 +87,7 @@ def serve(port: int = DASHBOARD_PORT, store=None, state_dir: Path = DEFAULT_STAT
     handler = make_handler(store=store, state_dir=Path(state_dir), static_dir=Path(static_dir),
                            port=port)
     with ThreadingHTTPServer(address(port), handler) as httpd:
+        if alerts:
+            from cryptobt.dashboard import alerts as needs_alerts
+            needs_alerts.start_thread(store)
         httpd.serve_forever()
