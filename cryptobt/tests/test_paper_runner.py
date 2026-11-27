@@ -701,3 +701,52 @@ def test_failed_close_on_traded_bar_keeps_parity(tmp_path, bars):
     assert runner.exchange.fills == res.fills
     assert runner.loop.equity_close == res.equity.iloc[-1]
     assert "downtime" not in kinds(store)
+
+
+class MidnightDailyOutage(FakeClient):
+    """Coinbase fails every ONE_DAY request in the first ``minutes`` of ``fail_day``, then
+    recovers (a short outage right at the 00:00 UTC rebalance)."""
+
+    fail_day = None
+    minutes = 5
+
+    def candles(self, pid, granularity, start, end):
+        now = self.clock.ts()
+        if granularity == "ONE_DAY":
+            self.daily_calls = getattr(self, "daily_calls", 0) + 1
+        if (granularity == "ONE_DAY" and self.fail_day is not None
+                and self.fail_day <= now < self.fail_day + pd.Timedelta(minutes=self.minutes)):
+            from cryptobt.paper.coinbase import MarketDataError
+            raise MarketDataError("transient outage")
+        return super().candles(pid, granularity, start, end)
+
+
+def test_midnight_outage_takes_target_at_next_bar(tmp_path, bars):
+    # started mid-afternoon, so yesterday's 96 bars are not all in memory for a fallback
+    clock = FakeClock(hm(96, 14, 7))
+    runner, client, store = make_runner(tmp_path, bars, clock, client_cls=MidnightDailyOutage)
+    client.fail_day = day(97)
+    run_until(runner, clock, hm(97, 0, 30))
+    assert day(97) in runner.loop.recorded_targets  # taken at 00:15, once Coinbase is back
+    d = day(97).strftime("%Y-%m-%d")
+    checks = [e for e in store.events() if e["kind"] == "check" and "no_target_day" in e]
+    assert [e["no_target_day"] for e in checks] == [d]  # the 00:00 miss is still logged
+    assert d in runner.state["explained_days"]  # and the late rebalance is explained
+    targets = [e for e in store.events() if e["kind"] == "target"]
+    assert targets[-1]["day"] == day(97).isoformat()
+    want = runner.loop.recorded_targets[day(97)]
+    assert any(w != 0 for w in want.values())
+    assert not runner.loop.pending  # the 00:15 open placed (or kept) every coin's order
+
+
+def test_daily_retry_is_one_request_per_bar(tmp_path, bars):
+    clock = FakeClock(hm(96, 14, 7))
+    runner, client, store = make_runner(tmp_path, bars, clock, client_cls=MidnightDailyOutage)
+    client.fail_day = day(97)
+    client.minutes = 24 * 60  # Coinbase never serves day 96's candle on day 97
+    run_until(runner, clock, hm(97, 0, 0))
+    n0 = client.daily_calls
+    run_until(runner, clock, hm(97, 1, 0))  # four more bars
+    n1 = client.daily_calls
+    assert n1 - n0 == 4 * len(SYMS)  # one daily request per symbol per bar, never more
+    assert day(97) not in runner.loop.recorded_targets

@@ -111,6 +111,7 @@ class LiveFeed:
         self._sleep = sleep
         self._daily: dict[str, pd.DataFrame] = {s: _empty_daily() for s in self.symbols}
         self._daily_day: pd.Timestamp | None = None
+        self._daily_tried: pd.Timestamp | None = None  # bar of the latest daily fetch
         # bar start -> {"open", "stale"} once opened, the full row once closed
         self._rows: dict[str, dict[pd.Timestamp, dict]] = {s: {} for s in self.symbols}
         self._opened: set[pd.Timestamp] = set()
@@ -136,11 +137,23 @@ class LiveFeed:
             raise FutureDataRequested(f"{what} requested for {t} but now is {now}")
 
     def set_time(self, t) -> None:
+        """Move the feed to bar t. At a new UTC day the daily candles are refreshed. While
+        any symbol still lacks the day before t (the 00:00 fetch failed, or Coinbase had not
+        served it yet), the refresh is retried once per bar, so a short outage at midnight
+        delays the day's target by a bar instead of losing it for the whole day."""
         t = _utc(t)
         self._now = t
         if t.normalize() != self._daily_day:
             self._refresh_daily(t, strict=False)
             self._daily_day = t.normalize()
+            self._daily_tried = t
+        elif t != self._daily_tried and self._lacks_day_before(t):
+            self._daily_tried = t  # at most one retry per bar, before its open is polled
+            self._refresh_daily(t, strict=False)
+
+    def _lacks_day_before(self, t: pd.Timestamp) -> bool:
+        want = t.normalize() - DAY
+        return any(df.empty or df.index[-1] < want for df in self._daily.values())
 
     # --- daily candles ---
 

@@ -4,7 +4,8 @@ Per bar t (``BotLoop.step`` = ``on_bar_open`` then ``on_bar_close``; steps 1-5 a
 half, step 6 the close half):
   1. mark at bar t's open, then apply the funding due in bar t;
   2. on a new UTC day: reset the day's start equity, unlock, drop yesterday's leftovers, and
-     if a new complete daily bar exists take today's target and mark every coin pending;
+     if a new complete daily bar exists take today's target and mark every coin pending
+     (if it does not yet, e.g. a live fetch failed, retry at each later bar that day);
   3. desired = all zeros if locked, else ``target_contracts(target, equity, opens)`` while
      coins are pending (contracts are otherwise held: one rebalance per day);
   4. skip a coin whose bar is stale or whose open is NaN (it stays pending);
@@ -95,6 +96,15 @@ class BotLoop:
         target, self._last_daily = _next_target(self.strategy, self.feed, self._last_daily)
         return target
 
+    def _take_target(self, target: dict[str, float] | None) -> None:
+        if target is None:
+            return
+        self.target = target
+        self.pending = set(self.symbols)
+        self._fresh = True
+        self.intended_gross[self._day] = sum(abs(w) for w in target.values())
+        self.recorded_targets[self._day] = dict(target)
+
     def request_flatten(self) -> None:
         """Flatten every coin at the next bar's open, then pause."""
         self.flatten_requested = True
@@ -129,13 +139,13 @@ class BotLoop:
             self._day_start = equity
             self.locked = False
             self.pending = set()
-            target = self._today_target()
-            if target is not None:
-                self.target = target
-                self.pending = set(self.symbols)
-                self._fresh = True
-                self.intended_gross[self._day] = sum(abs(w) for w in target.values())
-                self.recorded_targets[self._day] = dict(target)
+            self._take_target(self._today_target())
+        elif (self._targets is None and not self.locked
+              and self._day not in self.recorded_targets):
+            # today's daily bar was missing at the day's first bar (live: a failed fetch);
+            # take the target as soon as the feed has it. A replay's daily history is
+            # complete at 00:00, so this never fires there.
+            self._take_target(self._today_target())
 
         pos = ex.positions()
         rebalancing = False
