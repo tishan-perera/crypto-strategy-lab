@@ -8,7 +8,9 @@ import pytest
 from cryptobt.bot.exchange import SimulatedExchange
 from cryptobt.bot.feed import FutureDataRequested
 from cryptobt.bot.loop import BotLoop, record_targets, replay
-from cryptobt.config import LATE_OPEN_SECONDS, OPEN_RETRY_SECONDS, PAPER_CAPITAL
+from cryptobt.config import (FUNDING_ROLL_SECONDS, LATE_OPEN_SECONDS, OPEN_RETRY_SECONDS,
+                             PAPER_CAPITAL)
+from cryptobt.paper.feed import POLL_SECONDS
 from cryptobt.data.load import _resample
 from cryptobt.paper.coinbase import MarketDataError
 from cryptobt.paper.feed import LiveFeed
@@ -117,9 +119,9 @@ class StubStore:
         return pd.concat(self.rows[symbol])
 
 
-def make_feed(bars, now, store=None):
+def make_feed(bars, now, store=None, client_cls=None):
     clock = FakeClock(now)
-    client = FakeClient(bars, clock)
+    client = (client_cls or FakeClient)(bars, clock)
     feed = LiveFeed(client, PRODUCTS, store=store, clock=clock, sleep=clock.sleep)
     feed.prime(now)
     return feed, client, clock
@@ -358,7 +360,9 @@ def test_funding_charged_once_per_settlement():
     step_open(feed, clock, h8 + BAR)
     assert feed.funding_due(h8 + BAR) == {"BTCUSDT": 3e-4, "ETHUSDT": 0.0}
     assert feed.funding_due(h8 + BAR) == {"BTCUSDT": 3e-4, "ETHUSDT": 0.0}  # cached
-    assert client.funding_calls.count(btc) == 3  # one poll per bar
+    # one poll per bar, plus the :00 bar's re-polls for FUNDING_ROLL_SECONDS while the
+    # 08:00 settlement had not rolled (this fake never rolls it; then it waits a bar)
+    assert client.funding_calls.count(btc) == 3 + FUNDING_ROLL_SECONDS // POLL_SECONDS
     assert feed.last_charged["BTCUSDT"] == h8
     step_close(feed, clock, h8 + BAR)
     for k in (2, 3):  # same settlement time: never charged again
@@ -368,6 +372,45 @@ def test_funding_charged_once_per_settlement():
     assert step_bar(feed, clock, h8 + 4 * BAR) == {"BTCUSDT": -2e-4, "ETHUSDT": 0.0}
     assert feed.funding_skipped == {"BTCUSDT": 0, "ETHUSDT": 0}
     assert feed.funding_available == {"BTCUSDT": True, "ETHUSDT": False}
+
+
+class LaggedRollClient(FakeClient):
+    """Coinbase reports the new hourly settlement ``lag`` seconds after the hour."""
+
+    lag = 10.0
+    rate = 3e-4
+
+    def funding(self, pid):
+        self.funding_calls.append(pid)
+        t = self.clock.ts() - pd.Timedelta(seconds=self.lag)
+        return self.rate, t.floor("1h"), HOUR
+
+
+def test_funding_waits_for_the_hourly_roll():
+    bars = scaled_bars(3)
+    h8 = day(2) + pd.Timedelta(hours=8)
+    feed, client, clock = make_feed(bars, h8 - BAR, client_cls=LaggedRollClient)
+    step_bar(feed, clock, h8 - BAR)  # initialises at 07:00
+    step_open(feed, clock, h8)  # polls at 08:00:00, 05, 10: rolled at 08:00:10
+    assert not feed.open_is_late(h8)
+    assert feed.funding_due(h8)["BTCUSDT"] == 3e-4  # charged at 08:00, on the old book
+    assert feed.last_charged["BTCUSDT"] == h8
+    step_close(feed, clock, h8)
+    assert step_bar(feed, clock, h8 + BAR)["BTCUSDT"] == 0.0  # not charged again at 08:15
+
+
+def test_funding_roll_wait_is_bounded():
+    bars = scaled_bars(3)
+    h8 = day(2) + pd.Timedelta(hours=8)
+    feed, client, clock = make_feed(bars, h8 - BAR, client_cls=LaggedRollClient)
+    client.lag = 600.0  # rolls 10 minutes late: give up after FUNDING_ROLL_SECONDS
+    step_bar(feed, clock, h8 - BAR)
+    step_open(feed, clock, h8)
+    assert clock.now - h8.timestamp() <= FUNDING_ROLL_SECONDS  # gave up in time
+    assert not feed.open_is_late(h8)  # the open was still taken
+    assert feed.funding_due(h8)["BTCUSDT"] == 0.0
+    step_close(feed, clock, h8)
+    assert step_bar(feed, clock, h8 + BAR)["BTCUSDT"] == 3e-4  # then charged a bar late
 
 
 def test_funding_time_after_bar_open_waits():

@@ -17,7 +17,7 @@ from collections.abc import Callable
 import pandas as pd
 
 from cryptobt.bot.feed import FutureDataRequested
-from cryptobt.config import LATE_OPEN_SECONDS, OPEN_RETRY_SECONDS
+from cryptobt.config import FUNDING_ROLL_SECONDS, LATE_OPEN_SECONDS, OPEN_RETRY_SECONDS
 from cryptobt.data.load import _resample
 from cryptobt.paper.coinbase import MarketDataError
 
@@ -426,6 +426,7 @@ class LiveFeed:
         if t in self._funding:
             return
         due: dict[str, float] = {}
+        deadline = self._clock() + FUNDING_ROLL_SECONDS  # shared: the wait is per bar
         for s, pid in self.products.items():
             due[s] = 0.0
             try:
@@ -438,6 +439,8 @@ class LiveFeed:
             rate, when = float(res[0]), _utc(res[1])
             interval = res[2] if len(res) > 2 else None
             last = self.last_charged.get(s)
+            if last is not None and interval:
+                rate, when = self._await_roll(pid, t, rate, when, float(interval), deadline)
             if last is None:
                 self.last_charged[s] = when
             elif last < when <= t:
@@ -447,6 +450,25 @@ class LiveFeed:
                 self.last_charged[s] = when
                 due[s] = rate
         self._funding[t] = due
+
+    def _await_roll(self, pid: str, t: pd.Timestamp, rate: float, when: pd.Timestamp,
+                    interval: float, deadline: float) -> tuple[float, pd.Timestamp]:
+        """A settlement was due at or before t (``when + interval <= t``) but Coinbase still
+        reports the previous one: re-poll every POLL_SECONDS until ``deadline`` (FUNDING_ROLL_SECONDS after
+        the bar's first funding poll, shared by all symbols),
+        so the settlement is charged at t, on the book held when it settled. Gives up early
+        on an error; then it is charged at the next bar, as before."""
+        step = pd.Timedelta(seconds=interval)
+        while when + step <= t and self._clock() + POLL_SECONDS <= deadline:
+            self._sleep(POLL_SECONDS)
+            try:
+                res = self.client.funding(pid)
+            except MarketDataError:
+                break
+            if res is None:
+                break
+            rate, when = float(res[0]), _utc(res[1])
+        return rate, when
 
     def funding_due(self, t) -> dict[str, float]:
         """The funding rate bar t charges per symbol (see ``_fetch_funding``), else 0.
