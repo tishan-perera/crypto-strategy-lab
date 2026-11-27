@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Crypto Strategy Lab</title>
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <div class="top-in">
+    <div class="brand"><b>Crypto Strategy Lab</b><span id="brand-sub">cryptobt · paper trading</span></div>
+    <div class="top-r"><span class="updated" id="updated" aria-live="polite"></span><span class="modeflag">Paper mode</span></div>
+  </div>
+  <div class="accent"></div>
+</header>
+
+<div class="shell">
+  <aside class="rail">
+    <nav class="nav" id="nav" aria-label="Views">
+      <a href="#paper" data-nav="paper"><span class="dot"></span><span class="lbl-t">Paper trading</span><span class="count" id="nav-count" hidden></span></a>
+      <a href="#overview" data-nav="overview"><span class="dot"></span><span class="lbl-t">Overview</span></a>
+      <a href="#strategies" data-nav="strategies"><span class="dot"></span><span class="lbl-t">Strategies</span></a>
+      <a href="#verdict" data-nav="verdict"><span class="dot"></span><span class="lbl-t">Verdict</span></a>
+      <a href="#data" data-nav="data"><span class="dot"></span><span class="lbl-t">Data</span></a>
+      <a href="#risk" data-nav="risk"><span class="dot"></span><span class="lbl-t">Costs &amp; risk</span></a>
+      <a href="#readiness" data-nav="readiness"><span class="dot"></span><span class="lbl-t">Go-live readiness</span></a>
+    </nav>
+    <div class="guard">
+      <h3>Guardrails</h3>
+      <div class="gline"><span>Mode</span><span class="chip ok">paper</span></div>
+      <div class="gline"><span>Real orders</span><span class="chip">never placed</span></div>
+      <div class="gline"><span>Live switch</span><span class="chip">none</span></div>
+      <div class="gline"><span>Bot</span><span class="chip" id="guard-bot">checking</span></div>
+    </div>
+  </aside>
+
+  <main>
+    <p class="fetch-note" id="fetch-note" role="status" hidden></p>
+
+    <!-- Paper trading: the structure is fixed here; app.js fills the slots every 5 s. -->
+    <div class="wrap" data-view="paper">
+      <div class="head"><div><h1>Paper trading</h1><p>The paper bot on live Coinbase prices, compared with a replay of the same days. No real orders are placed.</p></div></div>
+
+      <div class="strip" id="strip"></div>
+
+      <section class="card needs" id="needs" hidden>
+        <div class="card-h"><h2>Needs you</h2><span class="chip you" id="needs-count"></span></div>
+        <div class="q" id="needs-list"></div>
+      </section>
+
+      <div class="grid g-4" id="kpis"></div>
+
+      <section class="card">
+        <div class="card-h"><h2>Paper equity vs the replay of the same days</h2><div class="legend"><span><i></i>paper</span><span><i class="d"></i>replay</span><span><i class="band"></i>downtime</span></div></div>
+        <div id="chart"></div>
+      </section>
+
+      <div class="grid g-main">
+        <section class="card"><div class="card-h"><h2>Recent events</h2><p>Times in UTC</p></div><div class="feed" id="events"></div></section>
+        <section class="card"><div class="card-h"><h2>Paper period so far</h2></div><dl class="kv" id="summary"></dl></section>
+      </div>
+
+      <section class="card controls" id="controls">
+        <div class="card-h"><h2>Controls</h2><p>Commands reach the bot on its next poll, about 5 seconds</p></div>
+        <div class="ctl-grid">
+          <div class="ctl">
+            <h3>Pause or resume</h3>
+            <p class="note">Pause stops new orders. A 3% loss-limit flatten still happens.</p>
+            <div class="confirm">
+              <button class="btn" id="btn-pause" type="button" disabled>Pause</button>
+              <button class="btn" id="btn-resume" type="button" disabled hidden>Resume</button>
+            </div>
+          </div>
+          <div class="ctl">
+            <h3>Flatten now</h3>
+            <p class="note">Closes every position at the next bar's open, then pauses.</p>
+            <label class="note" for="in-flatten">Type <span class="mono">FLATTEN</span> to confirm</label>
+            <div class="confirm">
+              <input id="in-flatten" autocomplete="off" spellcheck="false" autocapitalize="off">
+              <button class="btn confirm" id="btn-flatten" type="button" disabled>Flatten now</button>
+            </div>
+          </div>
+          <div class="ctl">
+            <h3>Stop bot</h3>
+            <p class="note">Saves state and exits. It stays stopped until restarted from the Mac.</p>
+            <label class="note" for="in-stop">Type <span class="mono">STOP</span> to confirm</label>
+            <div class="confirm">
+              <input id="in-stop" autocomplete="off" spellcheck="false" autocapitalize="off">
+              <button class="btn confirm" id="btn-stop" type="button" disabled>Stop bot</button>
+            </div>
+          </div>
+        </div>
+        <p class="ctl-result" id="ctl-result" role="status" aria-live="polite"></p>
+        <p class="note">Paper mode. No real orders are ever placed. Switching to live trading isn't possible from this page.</p>
+      </section>
+    </div>
+
+    <div class="wrap" data-view="overview" hidden></div>
+    <div class="wrap" data-view="strategies" hidden></div>
+    <div class="wrap" data-view="verdict" hidden></div>
+    <div class="wrap" data-view="data" hidden></div>
+    <div class="wrap" data-view="risk" hidden></div>
+    <div class="wrap" data-view="readiness" hidden></div>
+  </main>
+</div>
+</body>
+</html>
