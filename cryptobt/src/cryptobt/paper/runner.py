@@ -43,6 +43,7 @@ from cryptobt.config import (
     STALE_BARS,
 )
 from cryptobt.paper.coinbase import MarketDataError
+from cryptobt.paper import protocol as paper_protocol
 from cryptobt.paper.compare import compare_paper
 
 BAR = pd.Timedelta(minutes=15)
@@ -87,7 +88,7 @@ class PaperRunner:
     def __init__(self, store, feed, clock: Callable[[], float] = time.time,
                  sleep: Callable[[float], None] = time.sleep, keep_awake: bool = True, *,
                  freeze_path: Path = DEFAULT_FREEZE, strategy=None,
-                 spawn: Callable = subprocess.Popen):
+                 spawn: Callable = subprocess.Popen, protocol_path: Path | None = None):
         self.store = store
         self.feed = feed
         self._clock = clock
@@ -96,6 +97,7 @@ class PaperRunner:
         self.freeze_path = Path(freeze_path)
         self._strategy = strategy
         self._spawn = spawn
+        self.protocol_path = protocol_path  # None: no paper-test protocol configured
         self._started = False
         self._spawned = False
         self._pending_events: list[tuple[str, dict]] = []
@@ -476,7 +478,7 @@ class PaperRunner:
         processed = int(st["processed_bars"])
         status = "stopped" if st.get("stopped") else ("paused" if loop.paused else "running")
         stale_since = _parse(st["stale_since"])
-        return {
+        snap = {
             "status": status,
             "paused": bool(loop.paused),
             "last_check": st["last_check"],
@@ -515,6 +517,21 @@ class PaperRunner:
             "downtime_periods": [{"from": g.get("from"), "to": g.get("to")}
                                  for g in st.get("downtime", []) if isinstance(g, dict)],
         }
+        snap["protocol"] = None
+        if self.protocol_path is not None:
+            proto, problem = paper_protocol.load(self.protocol_path)
+            if proto is not None:
+                snap["protocol"] = paper_protocol.evaluate(proto, start, now, snap)
+                problem = snap["protocol"]["problem"]
+                if snap["protocol"]["complete"]:
+                    snap["needs_you"].append({
+                        "kind": "paper_test_complete",
+                        "text": "The paper test has reached its fixed end. Review the result "
+                                "on the Paper test card. The bot keeps running until you "
+                                "stop it."})
+            if problem:
+                snap["needs_you"].append({"kind": "paper_test_protocol", "text": problem})
+        return snap
 
     def _needs_you(self, now: pd.Timestamp, status: str,
                    stale_since: pd.Timestamp | None) -> list[dict]:

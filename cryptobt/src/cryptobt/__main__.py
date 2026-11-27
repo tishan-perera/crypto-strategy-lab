@@ -110,7 +110,8 @@ def _build_runner(root: Path):
 
     store = PaperStore(root / "paper")
     feed = LiveFeed(CoinbasePublic(), config.PAPER_PRODUCTS, store=store)
-    return PaperRunner(store, feed, freeze_path=root / "state" / "freeze.json")
+    return PaperRunner(store, feed, freeze_path=root / "state" / "freeze.json",
+                       protocol_path=root / "paper_protocol.json")
 
 
 def _take_lock(paper_dir: Path):
@@ -212,7 +213,12 @@ def _paper(args, root: Path) -> int:
         equity = snap.get("equity")
         print(f"status: {snap.get('status')}")
         print(f"equity: {'n/a' if equity is None else f'${equity:,.2f}'}")
-        print(f"day {snap.get('day_n')}")
+        proto = snap.get("protocol")
+        if isinstance(proto, dict):
+            print(f"day {proto.get('day_n')} of {proto.get('length_days')} "
+                  f"(paper test ends {str(proto.get('end'))[:10]})")
+        else:
+            print(f"day {snap.get('day_n')}")
         print(f"last check: {snap.get('last_check') or 'never'}")
         needs = snap.get("needs_you") or []
         print("needs you: " + ("nothing" if not needs else f"{len(needs)} item(s)"))

@@ -237,7 +237,9 @@
     if (s?.last_check) parts.push(chip("Last check " + hhmm(s?.last_check) + " UTC"));
     if (s?.next_check && st.key !== "stopped") parts.push(chip("Next check " + hhmm(s?.next_check) + " UTC"));
     if (s?.next_rebalance && st.key !== "stopped") parts.push(chip("Next rebalance " + hhmm(s?.next_rebalance) + " UTC · " + until(s?.next_rebalance)));
-    if (num(s?.day_n) !== null) parts.push(chip("Day " + s?.day_n + " of paper period"));
+    const pr = isObj(s?.protocol) ? s.protocol : null;
+    if (pr && num(pr.day_n) !== null && num(pr.length_days) !== null) parts.push(chip("Day " + pr.day_n + " of " + pr.length_days + " · paper test"));
+    else if (num(s?.day_n) !== null) parts.push(chip("Day " + s?.day_n + " of paper period"));
     $("strip").innerHTML = parts.join("");
   }
 
@@ -319,6 +321,30 @@
       : '<p class="na-t">No events yet.</p>';
   }
 
+  function checkValue(c) {
+    const v = c.value;
+    if (c.unit === "flag") return v ? "open" : "none";
+    if (num(v) === null) return DASH;
+    if (c.unit === "corr") return fx(v, 2) + " (need ≥ " + fx(c.threshold, 2) + ")";
+    if (c.unit === "pct") return pctU(v, 1) + " (limit " + pctU(c.threshold, 0) + ")";
+    if (c.unit === "pct100") return fx(v, 1) + "% (need ≥ " + fx(c.threshold, 0) + "%)";
+    return txt(v);
+  }
+
+  function renderProtocol(s) {
+    const pr = isObj(s?.protocol) ? s.protocol : null;
+    const card = $("ptest");
+    card.hidden = !pr;
+    if (!pr) return;
+    const end = typeof pr.end === "string" ? pr.end.slice(0, 10) : DASH;
+    $("ptest-sub").textContent = (pr.complete ? "Ended " : "Ends ") + end + " · rules fixed " + (pr.decided_on || DASH);
+    const label = { pass: ["pass", "ok"], pending: ["pending", ""], fail: ["fail", "down"] };
+    $("ptest-checks").innerHTML = arr(pr.checks).filter(isObj).map((c) => {
+      const l = label[c.status] || [txt(c.status), ""];
+      return "<dt>" + esc(c.label || c.id) + "<small>" + checkValue(c) + "</small></dt><dd>" + chip(l[0], l[1]) + "</dd>";
+    }).join("");
+  }
+
   function renderSummary(s) {
     const stats = s?.stats;
     const cmp = s?.comparison;
@@ -368,6 +394,7 @@
     renderChart(s);
     renderEvents(s);
     renderSummary(s);
+    renderProtocol(s);
     renderControls(st, s);
     const ll = num(s?.loss_limit);
     $("ll-pct").textContent = ll === null ? "3%" : pctU(ll, 0);
