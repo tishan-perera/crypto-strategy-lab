@@ -463,7 +463,7 @@ class PaperRunner:
         out = []
         if status == "stopped":
             out.append({"kind": "stopped",
-                        "text": "Bot stopped. Restart it from the Mac (Terminal or launchd)."})
+                        "text": "Bot stopped. Restart it with: python -m cryptobt paper start"})
         recent = [g for g in self.state["downtime"] if now - _parse(g["to"]) <= DAY]
         if recent:
             n = sum(int(g["missed"]) for g in recent)

@@ -63,6 +63,8 @@ def _parser() -> argparse.ArgumentParser:
                   help="clear a Stop so the bot can run again, and print how to restart it")
     pd_ = ps.add_parser("dashboard", parents=[common], help="serve the dashboard on 127.0.0.1")
     pd_.add_argument("--port", type=int, default=config.DASHBOARD_PORT)
+    pu = ps.add_parser("url", parents=[common], help="print the dashboard link, including its key")
+    pu.add_argument("--port", type=int, default=config.DASHBOARD_PORT)
     ps.add_parser("status", parents=[common], help="print a short summary of the paper bot")
     ps.add_parser("install", parents=[common, agents],
                   help="write the launchd agent files and print the commands to load them")
@@ -104,11 +106,32 @@ def _build_runner(root: Path):
     return PaperRunner(store, feed, freeze_path=root / "state" / "freeze.json")
 
 
+def _take_lock(paper_dir: Path):
+    """Non-blocking exclusive lock on ``bot.lock``; the returned file keeps it until exit.
+    None if another process holds it."""
+    import fcntl
+
+    paper_dir.mkdir(parents=True, exist_ok=True)
+    f = open(paper_dir / "bot.lock", "a+")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    return f
+
+
 def _paper(args, root: Path) -> int:
     from cryptobt.paper.store import PaperStore
 
     cmd = args.paper_cmd
     if cmd == "run":
+        lock = _take_lock(root / "paper")
+        if lock is None:
+            # exit 0 on purpose: launchd restarts a program that exits non-zero, which would loop
+            print("Another paper bot is already running (it holds paper/bot.lock). "
+                  "Not starting a second one. Exiting 0 so launchd does not restart this copy.")
+            return 0
         runner = _build_runner(root)
         if runner.start(clear_stop=False) == 0:
             print("The bot is stopped, so it did not start. To run it again: python -m cryptobt paper start")
@@ -117,10 +140,15 @@ def _paper(args, root: Path) -> int:
     if cmd == "start":
         store = PaperStore(root / "paper")
         state = store.load_state()
-        if state is not None:
+        if state is None:
+            print("No saved state yet, so there is nothing to clear.")
+        elif state.get("stopped"):
             state["stopped"] = False
             store.save_state(state)
-        print("Stop cleared." if state is not None else "No saved state yet, so nothing to clear.")
+            store.append_event("command", cmd="start", source="cli")
+            print("Stop cleared.")
+        else:
+            print("The bot isn't stopped.")
         if launchd.plist_path(args.agents_dir, launchd.BOT_LABEL).exists():
             print("Restart the bot by running this in Terminal:")
             print(f"  {launchd.KICKSTART}")
@@ -132,8 +160,15 @@ def _paper(args, root: Path) -> int:
         from cryptobt.dashboard import server
 
         store = PaperStore(root / "paper")
-        print(f"Dashboard: http://127.0.0.1:{args.port}/?key={store.key()}", flush=True)
+        if sys.stdout.isatty():
+            print(f"Dashboard: http://127.0.0.1:{args.port}/?key={store.key()}", flush=True)
+        else:  # never write the key into a log file
+            print(f"Dashboard running on 127.0.0.1:{args.port}. "
+                  "Get the link with: python -m cryptobt paper url", flush=True)
         server.serve(port=args.port, store=store, state_dir=root / "state")
+        return 0
+    if cmd == "url":
+        print(f"http://127.0.0.1:{args.port}/?key={PaperStore(root / 'paper').key()}")
         return 0
     if cmd == "status":
         snap = PaperStore(root / "paper").read_snapshot()
@@ -146,7 +181,7 @@ def _paper(args, root: Path) -> int:
         print(f"day {snap.get('day_n')}")
         print(f"last check: {snap.get('last_check') or 'never'}")
         needs = snap.get("needs_you") or []
-        print("needs you: " + ("nothing" if not needs else ""))
+        print("needs you: " + ("nothing" if not needs else f"{len(needs)} item(s)"))
         for item in needs:
             print(f"  - {item.get('text')}")
         return 0

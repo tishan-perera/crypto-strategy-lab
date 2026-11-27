@@ -17,7 +17,7 @@ cd ~/Crypto-Bot/cryptobt
 
 It writes two small files into `~/Library/LaunchAgents/` (the bot and the dashboard) and prints two lines that start with `launchctl bootstrap`. Copy those two lines into Terminal and run them. The install command never runs them for you. If the files already exist, it overwrites them and says so.
 
-After that, both start every time you log in. They restart on their own only if they crash.
+After that, both start every time you log in. They restart on their own only if they crash. Only one copy of the bot can run at a time. A second `paper run` says so and exits.
 
 ## Open the dashboard
 
@@ -25,7 +25,15 @@ After that, both start every time you log in. They restart on their own only if 
 ../.venv/bin/python -m cryptobt paper dashboard
 ```
 
-This prints one address, `http://127.0.0.1:8765/?key=...`. Open it in your browser. The page is only reachable from this Mac. The key is stored in `cryptobt/paper/dashboard.key`. If the dashboard agent is installed, the same address is written at the top of `cryptobt/paper/logs/dashboard.log`.
+This prints one address, `http://127.0.0.1:8765/?key=...`. Open it in your browser. The page is only reachable from this Mac. The key is stored in `cryptobt/paper/dashboard.key`.
+
+If you installed the agents, the dashboard is already running, so `paper dashboard` in a Terminal will fail because port 8765 is taken. Use this instead to print the address:
+
+```
+../.venv/bin/python -m cryptobt paper url
+```
+
+The key is never written to a log file. Only a Terminal window or `paper url` shows it.
 
 For a quick text summary instead: `../.venv/bin/python -m cryptobt paper status`. It shows the state, equity, day number, last check and anything that needs you.
 

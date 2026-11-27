@@ -81,7 +81,7 @@ def test_uninstall_prints_and_deletes_nothing(tmp_path, capsys):
 
 def test_paper_subcommands_wired():
     ap = cli._parser()
-    for cmd in ("run", "start", "dashboard", "status", "install", "uninstall"):
+    for cmd in ("run", "start", "dashboard", "url", "status", "install", "uninstall"):
         assert ap.parse_args(["paper", cmd]).paper_cmd == cmd
     assert ap.parse_args(["paper", "dashboard", "--port", "9000"]).port == 9000
 
@@ -98,6 +98,7 @@ def test_status_summary(tmp_path, capsys):
         "needs_you": [{"kind": "stale", "text": "Data stale for 70 minutes"}]})
     assert cli.main(["paper", "status", "--root", str(tmp_path)]) == 0
     out = capsys.readouterr().out
+    assert "needs you: 1 item(s)" in out
     assert "running" in out and "5,012.50" in out and "day 3" in out
     assert "2026-11-26T10:15:00" in out and "Data stale for 70 minutes" in out
 
@@ -115,6 +116,7 @@ def test_start_clears_stop_and_prints_kickstart(tmp_path, monkeypatch, capsys):
     st = store.load_state()
     assert st["stopped"] is False and st["processed_bars"] == 7
     assert "launchctl kickstart -k gui/$(id -u)/com.cryptobt.paper-bot" in capsys.readouterr().out
+    assert [(e["kind"], e["cmd"], e["source"]) for e in store.events()] == [("command", "start", "cli")]
 
 
 def test_start_without_agent_says_run_in_terminal(tmp_path, capsys):
@@ -149,11 +151,77 @@ def test_run_respects_stopped_state(tmp_path, monkeypatch, stopped, expect):
     assert FakeRunner.calls == expect
 
 
-def test_dashboard_prints_url_with_key_then_serves(tmp_path, monkeypatch, capsys):
+def _dash(tmp_path, monkeypatch, capsys, tty):
+    import sys
+
     from cryptobt.dashboard import server
     seen = {}
     monkeypatch.setattr(server, "serve", lambda **kw: seen.update(kw))
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: tty, raising=False)
     assert cli.main(["paper", "dashboard", "--port", "9123", "--root", str(tmp_path)]) == 0
-    key = PaperStore(tmp_path / "paper").key()
-    assert f"http://127.0.0.1:9123/?key={key}" in capsys.readouterr().out
     assert seen["port"] == 9123
+    return capsys.readouterr().out, PaperStore(tmp_path / "paper").key()
+
+
+def test_dashboard_prints_url_with_key_on_tty(tmp_path, monkeypatch, capsys):
+    out, key = _dash(tmp_path, monkeypatch, capsys, True)
+    assert f"http://127.0.0.1:9123/?key={key}" in out
+
+
+def test_dashboard_no_key_when_not_tty(tmp_path, monkeypatch, capsys):
+    out, key = _dash(tmp_path, monkeypatch, capsys, False)
+    assert key not in out and "?key=" not in out
+    assert "Dashboard running on 127.0.0.1:9123. Get the link with: python -m cryptobt paper url" in out
+
+
+def test_url_command_prints_key(tmp_path, capsys):
+    assert cli.main(["paper", "url", "--root", str(tmp_path)]) == 0
+    key = PaperStore(tmp_path / "paper").key()
+    assert f"http://127.0.0.1:8765/?key={key}" in capsys.readouterr().out
+
+
+def test_install_creates_private_logs_dir(tmp_path):
+    logs = tmp_path / "paper" / "logs"
+    logs.mkdir(parents=True, mode=0o755)  # pre-existing and too open
+    cli.main(["paper", "install", "--root", str(tmp_path), "--agents-dir", str(tmp_path / "a")])
+    assert logs.stat().st_mode & 0o777 == 0o700
+
+
+def test_second_lock_attempt_fails_then_succeeds_after_release(tmp_path):
+    first = cli._take_lock(tmp_path)
+    assert first is not None
+    assert cli._take_lock(tmp_path) is None
+    first.close()
+    again = cli._take_lock(tmp_path)
+    assert again is not None
+    again.close()
+
+
+def test_run_exits_zero_when_lock_held(tmp_path, monkeypatch, capsys):
+    held = cli._take_lock(tmp_path / "paper")
+    monkeypatch.setattr(cli, "_build_runner", lambda root: pytest.fail("must not build a runner"))
+    assert cli.main(["paper", "run", "--root", str(tmp_path)]) == 0
+    assert "Another paper bot is already running" in capsys.readouterr().out
+    held.close()
+
+
+def test_start_when_not_stopped_writes_nothing(tmp_path, capsys):
+    store = PaperStore(tmp_path / "paper")
+    store.save_state({"version": 1, "stopped": False})
+    assert cli.main(["paper", "start", "--root", str(tmp_path),
+                     "--agents-dir", str(tmp_path / "none")]) == 0
+    assert "The bot isn't stopped." in capsys.readouterr().out
+    assert store.events() == []
+
+
+def test_start_with_no_saved_state(tmp_path, capsys):
+    store = PaperStore(tmp_path / "paper")
+    assert cli.main(["paper", "start", "--root", str(tmp_path),
+                     "--agents-dir", str(tmp_path / "none")]) == 0
+    assert store.load_state() is None and store.events() == []
+    assert "nothing to clear" in capsys.readouterr().out
+
+
+def test_dashboard_cannot_enqueue_start(tmp_path):
+    with pytest.raises(ValueError):
+        PaperStore(tmp_path / "paper").enqueue_command("start")

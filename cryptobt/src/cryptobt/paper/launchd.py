@@ -55,7 +55,9 @@ def install(agents_dir: Path | str, python: Path | str, root: Path | str) -> lis
     """Write both plists into ``agents_dir`` (overwriting) and return the lines to print."""
     agents_dir = Path(agents_dir)
     agents_dir.mkdir(parents=True, exist_ok=True)
-    Path(root, "paper", "logs").mkdir(parents=True, exist_ok=True)
+    logs = Path(root, "paper", "logs")
+    logs.mkdir(parents=True, exist_ok=True, mode=0o700)
+    logs.chmod(0o700)  # also when it already existed
     lines, written = [], []
     for label, text in agents(python, root):
         path = plist_path(agents_dir, label)
