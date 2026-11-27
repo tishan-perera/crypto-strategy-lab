@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
 import requests
 
-from cryptobt import pipeline
+from cryptobt import config, pipeline
 from cryptobt.data.binance import CorruptDownload
+from cryptobt.paper import launchd
 from cryptobt.evaluate.holdout import (
     CodeChanged,
     DirtyWorktree,
@@ -51,6 +53,21 @@ def _parser() -> argparse.ArgumentParser:
     r = sub.add_parser("replay", parents=[common],
                        help="replay the holdout survivor through the bot loop and find the minimum capital")
     r.add_argument("--strategy", default=pipeline.REPLAY_STRATEGY)
+    paper = sub.add_parser("paper", parents=[common], help="paper trading: bot, dashboard, launchd setup")
+    ps = paper.add_subparsers(dest="paper_cmd", required=True)
+    agents = argparse.ArgumentParser(add_help=False)
+    agents.add_argument("--agents-dir", type=Path, default=launchd.DEFAULT_AGENTS_DIR,
+                        help="where launchd agent files live (default: ~/Library/LaunchAgents)")
+    ps.add_parser("run", parents=[common], help="run the paper bot until it is stopped")
+    ps.add_parser("start", parents=[common, agents],
+                  help="clear a Stop so the bot can run again, and print how to restart it")
+    pd_ = ps.add_parser("dashboard", parents=[common], help="serve the dashboard on 127.0.0.1")
+    pd_.add_argument("--port", type=int, default=config.DASHBOARD_PORT)
+    ps.add_parser("status", parents=[common], help="print a short summary of the paper bot")
+    ps.add_parser("install", parents=[common, agents],
+                  help="write the launchd agent files and print the commands to load them")
+    ps.add_parser("uninstall", parents=[common, agents],
+                  help="print the commands that stop and remove the launchd agents")
     return ap
 
 
@@ -75,13 +92,86 @@ def _replay_lines(data: dict) -> list[str]:
     ]
 
 
+def _build_runner(root: Path):
+    """The live runner: public Coinbase prices, files under ``root/paper``."""
+    from cryptobt.paper.coinbase import CoinbasePublic
+    from cryptobt.paper.feed import LiveFeed
+    from cryptobt.paper.runner import PaperRunner
+    from cryptobt.paper.store import PaperStore
+
+    store = PaperStore(root / "paper")
+    feed = LiveFeed(CoinbasePublic(), config.PAPER_PRODUCTS, store=store)
+    return PaperRunner(store, feed, freeze_path=root / "state" / "freeze.json")
+
+
+def _paper(args, root: Path) -> int:
+    from cryptobt.paper.store import PaperStore
+
+    cmd = args.paper_cmd
+    if cmd == "run":
+        runner = _build_runner(root)
+        if runner.start(clear_stop=False) == 0:
+            print("The bot is stopped, so it did not start. To run it again: python -m cryptobt paper start")
+            return 0
+        return runner.run_forever()
+    if cmd == "start":
+        store = PaperStore(root / "paper")
+        state = store.load_state()
+        if state is not None:
+            state["stopped"] = False
+            store.save_state(state)
+        print("Stop cleared." if state is not None else "No saved state yet, so nothing to clear.")
+        if launchd.plist_path(args.agents_dir, launchd.BOT_LABEL).exists():
+            print("Restart the bot by running this in Terminal:")
+            print(f"  {launchd.KICKSTART}")
+        else:
+            print("The login agent is not installed. To run the bot in a Terminal window instead:")
+            print("  python -m cryptobt paper run")
+        return 0
+    if cmd == "dashboard":
+        from cryptobt.dashboard import server
+
+        store = PaperStore(root / "paper")
+        print(f"Dashboard: http://127.0.0.1:{args.port}/?key={store.key()}", flush=True)
+        server.serve(port=args.port, store=store, state_dir=root / "state")
+        return 0
+    if cmd == "status":
+        snap = PaperStore(root / "paper").read_snapshot()
+        if snap is None:
+            print("The paper bot hasn't run yet. Start it with: python -m cryptobt paper run")
+            return 0
+        equity = snap.get("equity")
+        print(f"status: {snap.get('status')}")
+        print(f"equity: {'n/a' if equity is None else f'${equity:,.2f}'}")
+        print(f"day {snap.get('day_n')}")
+        print(f"last check: {snap.get('last_check') or 'never'}")
+        needs = snap.get("needs_you") or []
+        print("needs you: " + ("nothing" if not needs else ""))
+        for item in needs:
+            print(f"  - {item.get('text')}")
+        return 0
+    if cmd == "install":
+        for line in launchd.install(args.agents_dir, os.path.abspath(sys.executable), root):
+            print(line)
+        return 0
+    for line in launchd.uninstall_lines(args.agents_dir):  # uninstall
+        print(line)
+    return 0
+
+
 def main(argv: list[str] | None = None, git_info=None) -> int:
     args = _parser().parse_args(argv)
-    root = Path(getattr(args, "root", "."))  # --root may come before or after the command
+    # --root may come before or after the command
+    if args.cmd == "paper":
+        root = Path(getattr(args, "root", pipeline.PROJECT_DIR)).resolve()
+    else:
+        root = Path(getattr(args, "root", "."))
     warning = pipeline.root_warning(root)
     if warning:
         print(warning, file=sys.stderr)
     try:
+        if args.cmd == "paper":
+            return _paper(args, root)
         if args.cmd == "download":
             pipeline.download(root)
             print("download complete")

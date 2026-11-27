@@ -1,0 +1,80 @@
+# Paper trading runbook
+
+## What this is
+
+The bot trades pretend money. It starts with $5,000 and follows the `s1_hp_trend` strategy, using the settings frozen in `cryptobt/state/freeze.json`. Prices are real, read from Coinbase's public market data for BTC and ETH futures. It places no orders, and it needs no API keys or Coinbase login.
+
+Paper day 1 is the day you first start it. Nothing is backfilled before that.
+
+## One-time install
+
+Run these from the `cryptobt/` folder, using the project's own Python:
+
+```
+cd ~/Crypto-Bot/cryptobt
+../.venv/bin/python -m cryptobt paper install
+```
+
+It writes two small files into `~/Library/LaunchAgents/` (the bot and the dashboard) and prints two lines that start with `launchctl bootstrap`. Copy those two lines into Terminal and run them. The install command never runs them for you. If the files already exist, it overwrites them and says so.
+
+After that, both start every time you log in. They restart on their own only if they crash.
+
+## Open the dashboard
+
+```
+../.venv/bin/python -m cryptobt paper dashboard
+```
+
+This prints one address, `http://127.0.0.1:8765/?key=...`. Open it in your browser. The page is only reachable from this Mac. The key is stored in `cryptobt/paper/dashboard.key`. If the dashboard agent is installed, the same address is written at the top of `cryptobt/paper/logs/dashboard.log`.
+
+For a quick text summary instead: `../.venv/bin/python -m cryptobt paper status`. It shows the state, equity, day number, last check and anything that needs you.
+
+## The controls
+
+- **Pause**: no new orders. If the day's loss reaches the 3% limit, the book is still flattened. **Resume** undoes it.
+- **Flatten now**: type `FLATTEN` to confirm. At the next 15-minute bar's open it closes every position, then pauses.
+- **Stop bot**: type `STOP` to confirm. It saves its state and exits.
+
+The bot checks for button presses every 5 seconds. Every press is logged.
+
+## Stop stays stopped
+
+After Stop, the bot stays stopped, including after you log in again or after a crash. To run it again:
+
+```
+../.venv/bin/python -m cryptobt paper start
+```
+
+That clears the stop and prints the command to restart the bot:
+
+```
+launchctl kickstart -k gui/$(id -u)/com.cryptobt.paper-bot
+```
+
+Run that line yourself. If you never installed the agents, `paper start` tells you to run `python -m cryptobt paper run` in a Terminal window instead.
+
+## The Mac must stay awake
+
+The bot only sees prices while the Mac is awake and online. Keep it plugged in with the lid open. While it runs, it asks macOS not to idle-sleep. If the Mac sleeps or the bot is down anyway, the missed checks are logged as downtime. They are never replayed afterwards, and the dashboard shows them under Needs you.
+
+## Logs
+
+Everything is in `cryptobt/paper/`:
+
+- `logs/events.jsonl`: what the bot did, including pretend fills, downtime and every command.
+- `logs/run.log` and `logs/dashboard.log`: what each program printed, including errors.
+- `state.json`, `snapshot.json` and `bars/`: the saved state, the dashboard's data and the stored price bars.
+
+This folder is not committed to git.
+
+## Uninstall
+
+```
+../.venv/bin/python -m cryptobt paper uninstall
+```
+
+It prints `launchctl bootout` lines and `rm` lines. Run them yourself. It deletes nothing on its own. Your paper history in `cryptobt/paper/` stays until you delete that folder.
+
+## What this is not
+
+This is not live trading. No real money is involved, the bot has no way to place an order, and the dashboard has no switch to turn live trading on.
