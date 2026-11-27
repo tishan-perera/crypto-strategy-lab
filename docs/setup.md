@@ -25,11 +25,11 @@ All `python -m cryptobt` commands run from the `cryptobt/` folder with the proje
 ### 1. Clone
 
 ```
-gh repo clone <owner>/<repo> ~/Crypto-Bot
+gh repo clone tishan-perera/crypto-strategy-lab ~/Crypto-Bot
 cd ~/Crypto-Bot
 ```
 
-Replace `<owner>/<repo>` with the repo's path on GitHub.
+The repo is private, so run `gh auth login` first if this Mac is not signed in to GitHub.
 
 ### 2. Run the bootstrap script
 
@@ -200,7 +200,7 @@ The sandbox in Claude Code blocks PyPI and Binance, so these two checks are for 
 
    ```
    cd "$(mktemp -d)"
-   gh repo clone <owner>/<repo> kit-test
+   gh repo clone tishan-perera/crypto-strategy-lab kit-test
    cd kit-test
    scripts/bootstrap.sh --skip-data
    ```
