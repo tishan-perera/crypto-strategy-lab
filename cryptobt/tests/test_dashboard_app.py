@@ -70,7 +70,9 @@ def inbox(env):
 def test_page_requires_key(env):
     status, headers, body = call(env, "GET", "/")
     assert status == 403
-    assert b"python -m cryptobt paper dashboard" in body
+    assert b"python -m cryptobt paper open" in body
+    assert b"paper url" in body and b"127.0.0.1" in body
+    assert b"paper dashboard" not in body  # fails while launchd already runs the dashboard
     assert env["store"].key().encode() not in body
     status, _, body = call(env, "GET", "/", query={"key": "wrong"})
     assert status == 403
@@ -88,7 +90,7 @@ def test_key_sets_strict_httponly_cookie(env):
     assert status == 302
     assert headers["Location"] == "/"
     assert headers["Set-Cookie"] == (
-        f"sl_key={cookie_value(env)}; HttpOnly; SameSite=Strict; Path=/")
+        f"sl_key={cookie_value(env)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000")
     assert k not in headers["Set-Cookie"]
     # parse_qs-style list values work too
     status, headers, _ = call(env, "GET", "/", query={"key": [k]})

@@ -5,10 +5,11 @@ commands into the bot's inbox; it never trades and has no route that could switc
 
 Security, checked on every request:
 - ``Host`` must be ``127.0.0.1:<port>`` or ``localhost:<port>`` (blocks DNS rebinding).
-- ``GET /?key=<k>`` with the right key sets an HttpOnly, SameSite=Strict cookie and
-  redirects to ``/``; every other GET needs that cookie. The cookie holds
-  HMAC-SHA256(key, "cookie"), not the key, so a leaked cookie can't stand in for the
-  ``X-Dashboard-Key`` header that POSTs need.
+- ``GET /?key=<k>`` with the right key sets an HttpOnly, SameSite=Strict cookie (kept 30
+  days, so a browser restart doesn't log you out) and redirects to ``/``; every other GET
+  needs that cookie. The cookie holds HMAC-SHA256(key, "cookie"), so deleting the key file
+  logs every browser out. The served page carries the key for the ``X-Dashboard-Key``
+  header, so the cookie is as sensitive as the key; it is only ever sent to 127.0.0.1.
 - ``POST /api/command`` also needs ``X-Dashboard-Key``, an ``Origin`` equal to the
   dashboard's own origin, ``Content-Type: application/json`` and a body of at most 1 KB.
 - Keys are compared in constant time and never echoed except into the served page.
@@ -56,9 +57,26 @@ NOT_RESPONDING = {
             "may be asleep.",
 }
 FORBIDDEN_PAGE = (
-    "<!doctype html><meta charset=utf-8><title>Dashboard key needed</title>"
-    "<p>This dashboard needs its key. Run <code>python -m cryptobt paper dashboard</code> "
-    "in Terminal and open the URL it prints.</p>"
+    "<!doctype html><meta charset=utf-8>"
+    "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
+    "<title>Log in to Crypto Strategy Lab</title>"
+    "<style>body{margin:0;background:#F8FAFC;color:#0B1F33;"
+    "font:15px/1.6 Inter,system-ui,-apple-system,sans-serif}"
+    "header{background:#0B1F33;color:#F8FAFC;padding:14px 24px;font-weight:600;"
+    "border-bottom:2px solid #14B8A6}"
+    "main{max-width:640px;margin:48px auto;padding:0 24px}"
+    "h1{font-size:20px;font-weight:600;margin:0 0 8px}"
+    "pre{background:#fff;border:1px solid rgba(11,31,51,.12);border-radius:12px;"
+    "padding:12px 16px;overflow-x:auto;font:13px/1.5 'JetBrains Mono',ui-monospace,monospace}"
+    "p{color:rgba(11,31,51,.75)}</style>"
+    "<header>Crypto Strategy Lab</header><main>"
+    "<h1>This browser isn't logged in</h1>"
+    "<p>Run this in Terminal. It opens the dashboard in Chrome, already logged in:</p>"
+    "<pre>cd ~/Crypto-Bot/cryptobt\n../.venv/bin/python -m cryptobt paper open</pre>"
+    "<p>To copy the link instead, run <code>paper url</code> in place of "
+    "<code>paper open</code>. Use the link exactly as printed, with 127.0.0.1: "
+    "a login on localhost doesn't carry over. The login lasts 30 days, or until the "
+    "dashboard key is changed.</p></main>"
 ).encode()
 
 Response = tuple[int, dict, bytes]
@@ -240,7 +258,7 @@ def handle(method: str, path: str, query: dict, headers: dict, body: bytes, *, s
                     return _resp(403, FORBIDDEN_PAGE, CONTENT_TYPES[".html"])
                 return _resp(302, b"", Location="/",
                              **{"Set-Cookie": f"{COOKIE}={cookie_value(key)}; HttpOnly; "
-                                              "SameSite=Strict; Path=/"})
+                                              "SameSite=Strict; Path=/; Max-Age=2592000"})
             if not _has_cookie(h, key):
                 return _resp(403, FORBIDDEN_PAGE, CONTENT_TYPES[".html"])
             return _page(static_dir, key)

@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -65,6 +67,11 @@ def _parser() -> argparse.ArgumentParser:
     pd_.add_argument("--port", type=int, default=config.DASHBOARD_PORT)
     pu = ps.add_parser("url", parents=[common], help="print the dashboard link, including its key")
     pu.add_argument("--port", type=int, default=config.DASHBOARD_PORT)
+    po = ps.add_parser("open", parents=[common],
+                       help="open the dashboard in Google Chrome (or --browser), logged in")
+    po.add_argument("--port", type=int, default=config.DASHBOARD_PORT)
+    po.add_argument("--browser", default="Google Chrome",
+                    help="macOS app name to open the link in (default: Google Chrome)")
     ps.add_parser("status", parents=[common], help="print a short summary of the paper bot")
     ps.add_parser("install", parents=[common, agents],
                   help="write the launchd agent files and print the commands to load them")
@@ -121,6 +128,11 @@ def _take_lock(paper_dir: Path):
     return f
 
 
+def _dashboard_url(store, port: int) -> str:
+    """The logged-in link. Always 127.0.0.1: the login cookie belongs to that exact host."""
+    return f"http://127.0.0.1:{port}/?key={store.key()}"
+
+
 def _paper(args, root: Path) -> int:
     from cryptobt.paper.store import PaperStore
 
@@ -165,10 +177,32 @@ def _paper(args, root: Path) -> int:
         else:  # never write the key into a log file
             print(f"Dashboard running on 127.0.0.1:{args.port}. "
                   "Get the link with: python -m cryptobt paper url", flush=True)
-        server.serve(port=args.port, store=store, state_dir=root / "state")
+        try:
+            server.serve(port=args.port, store=store, state_dir=root / "state")
+        except OSError as e:
+            if e.errno != errno.EADDRINUSE:
+                raise
+            print(f"The dashboard is already running on 127.0.0.1:{args.port} "
+                  "(the login agent starts it).", flush=True)
+            if sys.stdout.isatty():
+                print(f"Open: {_dashboard_url(store, args.port)}", flush=True)
+            else:
+                print("Open it with: python -m cryptobt paper open", flush=True)
         return 0
     if cmd == "url":
-        print(f"http://127.0.0.1:{args.port}/?key={PaperStore(root / 'paper').key()}")
+        print(_dashboard_url(PaperStore(root / "paper"), args.port))
+        return 0
+    if cmd == "open":
+        url = _dashboard_url(PaperStore(root / "paper"), args.port)
+        for argv in (["open", "-a", args.browser, url], ["open", url]):
+            try:
+                if subprocess.run(argv, check=False, capture_output=True).returncode == 0:
+                    print(f"Opened the dashboard in {args.browser if '-a' in argv else 'your default browser'}.")
+                    return 0
+            except OSError:
+                break  # no `open` command (not macOS)
+        print("Couldn't open a browser. Paste this link into Chrome:")
+        print(url)
         return 0
     if cmd == "status":
         snap = PaperStore(root / "paper").read_snapshot()
