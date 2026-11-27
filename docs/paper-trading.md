@@ -19,6 +19,8 @@ cd ~/Crypto-Bot/cryptobt
 
 It writes two small files into `~/Library/LaunchAgents/` (the bot and the dashboard) and prints two lines that start with `launchctl bootstrap`. Copy those two lines into Terminal and run them. The install command never runs them for you. If the files already exist, it overwrites them and says so.
 
+The `launchctl bootstrap` lines start both programs straight away (they are set to run at load), so paper day 1 begins the moment you run them, not at your next login. Run them when you want the paper record to start.
+
 After that, both start every time you log in. They restart on their own only if they crash. Only one copy of the bot can run at a time. A second `paper run` says so and exits.
 
 ## Open the dashboard
@@ -36,6 +38,12 @@ If you installed the agents, the dashboard is already running, so `paper dashboa
 ```
 
 The key is never written to a log file. Only a Terminal window or `paper url` shows it.
+
+To change the key (for example if the link was shared by mistake):
+
+1. Delete `cryptobt/paper/dashboard.key`.
+2. Restart the dashboard so it makes a new key: `launchctl kickstart -k gui/$(id -u)/com.cryptobt.paper-dashboard`
+3. Print the new link with `../.venv/bin/python -m cryptobt paper url` and open it. The old link and any browser that used it stop working.
 
 For a quick text summary instead: `../.venv/bin/python -m cryptobt paper status`. It shows the state, equity, day number, last check and anything that needs you.
 
@@ -66,6 +74,8 @@ Run that line yourself. If you never installed the agents, `paper start` tells y
 ## The Mac must stay awake
 
 The bot only sees prices while the Mac is awake and online. Keep it plugged in with the lid open. While it runs, it asks macOS not to idle-sleep. If the Mac sleeps or the bot is down anyway, the missed checks are logged as downtime. They are never replayed afterwards, and the dashboard shows them under Needs you.
+
+After the Mac wakes, the dashboard may show "Not responding" for up to 15 minutes. The bot is running, but it only records a check at the next 15-minute bar. The label clears after that check.
 
 ## Logs
 
