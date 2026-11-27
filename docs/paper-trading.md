@@ -26,18 +26,17 @@ After that, both start every time you log in. They restart on their own only if 
 ## Open the dashboard
 
 ```
-../.venv/bin/python -m cryptobt paper dashboard
+cd ~/Crypto-Bot/cryptobt
+../.venv/bin/python -m cryptobt paper open
 ```
 
-This prints one address, `http://127.0.0.1:8791/?key=...`. Open it in your browser. The page is only reachable from this Mac. The key is stored in `cryptobt/paper/dashboard.key`.
+This opens the dashboard in Google Chrome, already logged in. Use `--browser "Safari"` (any macOS app name) for another browser. If no browser can be opened, it prints the link instead. The login lasts 30 days in that browser, so a browser restart doesn't log you out.
 
-If you installed the agents, the dashboard is already running, so `paper dashboard` in a Terminal will fail because port 8791 is taken. Use this instead to print the address:
+To copy the link instead, run `paper url`. Use it exactly as printed, with `127.0.0.1`: a login on `localhost` doesn't carry over. The page is only reachable from this Mac. The key is stored in `cryptobt/paper/dashboard.key`, and it is never written to a log file.
 
-```
-../.venv/bin/python -m cryptobt paper url
-```
+If you see "This browser isn't logged in", run `paper open` again.
 
-The key is never written to a log file. Only a Terminal window or `paper url` shows it.
+`paper dashboard` serves the page from a Terminal window, for when the login agent isn't installed. If the agent already runs it, `paper dashboard` says so and prints the link.
 
 To change the key (for example if the link was shared by mistake):
 
@@ -45,7 +44,34 @@ To change the key (for example if the link was shared by mistake):
 2. Restart the dashboard so it makes a new key: `launchctl kickstart -k gui/$(id -u)/com.cryptobt.paper-dashboard`
 3. Print the new link with `../.venv/bin/python -m cryptobt paper url` and open it. The old link and any browser that used it stop working.
 
-For a quick text summary instead: `../.venv/bin/python -m cryptobt paper status`. It shows the state, equity, day number, last check and anything that needs you.
+For a quick text summary instead: `../.venv/bin/python -m cryptobt paper status`. It shows the state, equity, day number, last check, the code it runs and anything that needs you.
+
+## Notifications
+
+While the dashboard runs, it posts a macOS notification the first time each Needs you item appears: the bot stopped or not responding, missed checks, stale data, the loss limit, paper drifting from the replay, a target that differs from a fresh recomputation, code that needs a restart, and the end of the paper test. Each one is posted once; it is posted again only if it clears and comes back. Notifications are local banners: nothing leaves the Mac. If none appear, allow notifications for Script Editor in System Settings → Notifications.
+
+## The paper test
+
+`cryptobt/paper_protocol.json` fixes, in advance, how long the paper test runs and what it checks: 56 days from 2026-11-27 16:00 UTC (ending 2027-01-22), correlation with the replay of the same days of at least 0.90, worst drawdown under 20%, at least 95% of checks made on time, and no unexplained drift from the replay at the end. A sha256 file next to it flags any later edit, and git history shows when it was decided.
+
+The Paper test card shows each check as pending until the end (a drawdown breach fails at once), then pass or fail. At the end, Needs you asks you to review the result. The bot keeps running until you stop it. What to do with the result is your decision.
+
+## Checks the bot makes on itself
+
+- **Replay comparison** (daily): re-runs the bot's own targets on its own stored bars. It catches accounting and fill bugs.
+- **Target check** (daily, an hour after each new target): re-fetches Coinbase's daily candles and recomputes the target the research way. A different sign, or a gap above 0.01 of equity, shows under Needs you. It catches bad daily data and target-code bugs that the replay comparison can't see.
+- **Funding**: an hourly settlement is charged at the bar it settles in. The bot waits up to 30 seconds for Coinbase to report it.
+
+## Updating the code
+
+The login agents run whatever is checked out in `~/Crypto-Bot`. After merging a change there, restart both programs so they run it:
+
+```
+launchctl kickstart -k gui/$(id -u)/com.cryptobt.paper-bot
+launchctl kickstart -k gui/$(id -u)/com.cryptobt.paper-dashboard
+```
+
+The bot resumes from its saved state. Until both are restarted, Needs you shows "The code changed since … started", with the exact line to run.
 
 ## The controls
 

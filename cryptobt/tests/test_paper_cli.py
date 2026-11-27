@@ -281,3 +281,82 @@ def test_pre_change_refusals_say_nothing_was_changed(tmp_path, capsys):
     assert cli._paper_import(args, tmp_path) == 1
     err = capsys.readouterr().err
     assert err.count("Nothing was changed.") == 1
+
+
+# --- the dashboard opens reliably ------------------------------------------------------------
+
+def test_dashboard_port_in_use_exits_cleanly(tmp_path, monkeypatch, capsys):
+    import errno
+    import sys
+
+    from cryptobt.dashboard import server
+
+    def busy(**kw):
+        raise OSError(errno.EADDRINUSE, "Address already in use")
+
+    monkeypatch.setattr(server, "serve", busy)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
+    assert cli.main(["paper", "dashboard", "--port", "9123", "--root", str(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    key = PaperStore(tmp_path / "paper").key()
+    assert "already running" in out
+    assert f"http://127.0.0.1:9123/?key={key}" in out
+    assert "Traceback" not in out
+
+
+def test_dashboard_port_in_use_no_key_when_not_tty(tmp_path, monkeypatch, capsys):
+    import errno
+    import sys
+
+    from cryptobt.dashboard import server
+    monkeypatch.setattr(server, "serve",
+                        lambda **kw: (_ for _ in ()).throw(OSError(errno.EADDRINUSE, "busy")))
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: False, raising=False)
+    assert cli.main(["paper", "dashboard", "--root", str(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert "already running" in out and "?key=" not in out
+
+
+def test_dashboard_other_oserror_still_raises(tmp_path, monkeypatch):
+    from cryptobt.dashboard import server
+    monkeypatch.setattr(server, "serve",
+                        lambda **kw: (_ for _ in ()).throw(OSError(13, "Permission denied")))
+    with pytest.raises(OSError):
+        cli.main(["paper", "dashboard", "--root", str(tmp_path)])
+
+
+class _Run:
+    def __init__(self, codes):
+        self.codes, self.calls = list(codes), []
+
+    def __call__(self, argv, **kw):
+        self.calls.append(argv)
+        return subprocess.CompletedProcess(argv, self.codes.pop(0))
+
+
+def test_open_uses_chrome(tmp_path, monkeypatch, capsys):
+    run = _Run([0])
+    monkeypatch.setattr(cli.subprocess, "run", run)
+    assert cli.main(["paper", "open", "--root", str(tmp_path)]) == 0
+    key = PaperStore(tmp_path / "paper").key()
+    url = f"http://127.0.0.1:8791/?key={key}"
+    assert run.calls == [["open", "-a", "Google Chrome", url]]
+    assert key not in capsys.readouterr().out  # opened, so the key is not printed
+
+
+def test_open_falls_back_to_default_browser_then_prints(tmp_path, monkeypatch, capsys):
+    run = _Run([1, 1])
+    monkeypatch.setattr(cli.subprocess, "run", run)
+    assert cli.main(["paper", "open", "--browser", "Arc", "--root", str(tmp_path)]) == 0
+    key = PaperStore(tmp_path / "paper").key()
+    url = f"http://127.0.0.1:8791/?key={key}"
+    assert run.calls == [["open", "-a", "Arc", url], ["open", url]]
+    assert url in capsys.readouterr().out
+
+
+def test_open_prints_when_open_is_missing(tmp_path, monkeypatch, capsys):
+    def missing(argv, **kw):
+        raise FileNotFoundError("open")
+    monkeypatch.setattr(cli.subprocess, "run", missing)
+    assert cli.main(["paper", "open", "--root", str(tmp_path)]) == 0
+    assert "?key=" in capsys.readouterr().out

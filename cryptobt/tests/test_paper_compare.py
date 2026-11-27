@@ -224,8 +224,11 @@ def test_comparison_failure_does_not_crash_runner(tmp_path, bars, monkeypatch):
 
     monkeypatch.setattr(runner_mod, "compare_paper", boom)
     run_until(runner, clock, hm(97, 0, 15))  # passes the day-96 23:45 close
-    checks = [e for e in store.events() if e["kind"] == "check"]
+    checks = [e for e in store.events() if e["kind"] == "check" and "error" in e]
     assert len(checks) == 1 and "replay exploded" in checks[0]["error"]
+    # the daily target checks still ran (and matched) despite the failed comparison
+    assert all(e["target_check"] == "ok" for e in store.events()
+               if e["kind"] == "check" and "target_check" in e)
     assert store.read_snapshot()["comparison"] == before
     assert pd.Timestamp(store.load_state()["last_opened"]) == hm(97, 0, 15)
 

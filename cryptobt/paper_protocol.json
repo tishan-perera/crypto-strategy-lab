@@ -1,0 +1,13 @@
+{
+  "strategy": "s1_hp_trend",
+  "paper_start": "2026-11-27T16:00:00+00:00",
+  "length_days": 56,
+  "checks": {
+    "replay_corr_min": 0.90,
+    "max_drawdown_max": 0.20,
+    "uptime_min_pct": 95.0,
+    "no_open_replay_alert": true
+  },
+  "decided_on": "2026-11-27",
+  "note": "Fixed on paper day 1, before any paper result beyond the first fills. The strategy, params, capital and risk rules don't change while it runs. At the end the dashboard asks for a review; the decision about real money is Tishan's."
+}

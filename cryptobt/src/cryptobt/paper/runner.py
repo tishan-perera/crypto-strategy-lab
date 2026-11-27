@@ -43,7 +43,9 @@ from cryptobt.config import (
     STALE_BARS,
 )
 from cryptobt.paper.coinbase import MarketDataError
+from cryptobt.paper import protocol as paper_protocol
 from cryptobt.paper.compare import compare_paper
+from cryptobt.paper import target_check
 
 BAR = pd.Timedelta(minutes=15)
 DAY = pd.Timedelta(days=1)
@@ -87,7 +89,8 @@ class PaperRunner:
     def __init__(self, store, feed, clock: Callable[[], float] = time.time,
                  sleep: Callable[[float], None] = time.sleep, keep_awake: bool = True, *,
                  freeze_path: Path = DEFAULT_FREEZE, strategy=None,
-                 spawn: Callable = subprocess.Popen):
+                 spawn: Callable = subprocess.Popen, protocol_path: Path | None = None,
+                 code_commit: Callable[[], str | None] | None = None):
         self.store = store
         self.feed = feed
         self._clock = clock
@@ -96,6 +99,8 @@ class PaperRunner:
         self.freeze_path = Path(freeze_path)
         self._strategy = strategy
         self._spawn = spawn
+        self.protocol_path = protocol_path  # None: no paper-test protocol configured
+        self._code_commit = code_commit or (lambda: None)
         self._started = False
         self._spawned = False
         self._pending_events: list[tuple[str, dict]] = []
@@ -176,9 +181,11 @@ class PaperRunner:
         self.state.setdefault("comparison", None)  # latest compare_paper result
         self.state.setdefault("explained_days", [])  # days with downtime or manual action
         self.state.setdefault("compare_pending", False)  # a UTC day closed, not yet compared
+        self.state.setdefault("target_check", None)  # latest independent target check
+        self.state["code_commit"] = self._code_commit()  # the code this process runs
         self.feed.prime(now)
         self._event("start", first=first, paper_start=self.state["paper_start"],
-                    symbols=symbols)
+                    symbols=symbols, code_commit=self.state["code_commit"])
         if self.keep_awake and not self._spawned:
             self._spawned = True
             try:
@@ -286,6 +293,7 @@ class PaperRunner:
             now = max(now, self._now())  # close_bar can block (retries in an outage)
         if (now - b).total_seconds() > LATE_OPEN_SECONDS:
             self._run_pending_compare()
+            self._check_target(now)
             return  # b's open is in the past: wait for the next boundary
         gap = None
         if b - last > BAR:
@@ -306,6 +314,32 @@ class PaperRunner:
         self._run_pending_compare()  # after the open, so the replay never delays a rebalance
         if gap is not None:
             self._backfill(last + BAR, b)
+        self._check_target(max(now, self._now()))
+
+    def _check_target(self, now: pd.Timestamp) -> None:
+        """Once per target day, an hour after it was set: recompute it from a fresh Coinbase
+        fetch and compare (see ``target_check``). A failure is logged and retried next bar;
+        it never stops the bot. Runs after the open half, so it never delays orders."""
+        days = sorted(self.loop.recorded_targets)
+        if not days:
+            return
+        d = days[-1]
+        done = self.state.get("target_check")
+        if (done and done.get("day") == _iso(d)) or now < d + target_check.CHECK_DELAY:
+            return
+        try:
+            fresh = target_check.recompute(self.loop.strategy, self.feed.client,
+                                           self.feed.products, d)
+        except Exception as e:  # never crash the bot over the check
+            self._event("check", day=_iso(d),
+                        error=f"target check failed: {type(e).__name__}: {e}")
+            self._save()
+            return
+        res = target_check.compare(self.loop.recorded_targets[d], fresh)
+        self.state["target_check"] = {"day": _iso(d), **res}
+        self._event("check", day=_iso(d), target_check="ok" if res["ok"] else "mismatch",
+                    max_abs_diff=res["max_abs_diff"], sign_flip=res["sign_flip"])
+        self._save()
 
     def _explain(self, t: pd.Timestamp) -> None:
         """Mark t's UTC day as explained: the paper record may legitimately differ from the
@@ -476,7 +510,7 @@ class PaperRunner:
         processed = int(st["processed_bars"])
         status = "stopped" if st.get("stopped") else ("paused" if loop.paused else "running")
         stale_since = _parse(st["stale_since"])
-        return {
+        snap = {
             "status": status,
             "paused": bool(loop.paused),
             "last_check": st["last_check"],
@@ -515,6 +549,48 @@ class PaperRunner:
             "downtime_periods": [{"from": g.get("from"), "to": g.get("to")}
                                  for g in st.get("downtime", []) if isinstance(g, dict)],
         }
+        snap["code_commit"] = st.get("code_commit")
+        snap["positions_detail"] = self._positions_detail(equity, ex_state, loop)
+        snap["protocol"] = None
+        if self.protocol_path is not None:
+            proto, problem = paper_protocol.load(self.protocol_path)
+            if proto is not None:
+                snap["protocol"] = paper_protocol.evaluate(proto, start, now, snap)
+                problem = snap["protocol"]["problem"]
+                if snap["protocol"]["complete"]:
+                    snap["needs_you"].append({
+                        "kind": "paper_test_complete",
+                        "text": "The paper test has reached its fixed end. Review the result "
+                                "on the Paper test card. The bot keeps running until you "
+                                "stop it."})
+            if problem:
+                snap["needs_you"].append({"kind": "paper_test_protocol", "text": problem})
+        return snap
+
+    def _positions_detail(self, equity: float, ex_state: dict, loop) -> list[dict]:
+        """Per coin: target weight, contracts before rounding, held, entry, mark, unrealised
+        profit and the last funding rate charged."""
+        rates = self.state.get("funding_rates") or {}
+        last_rate = {}
+        for t in sorted(rates):
+            for s, r in (rates[t] or {}).items():
+                last_rate[s] = r
+        out = []
+        for s, n in ex_state["positions"].items():
+            size = spec_for(s).size
+            mark = _num(ex_state["marks"].get(s))
+            entry = _num(ex_state["entries"].get(s))
+            w = _num(loop.target.get(s))
+            ideal = (w * equity / (size * mark)
+                     if w is not None and mark and math.isfinite(equity) else None)
+            out.append({
+                "symbol": s, "target_weight": w, "ideal_contracts": _num(ideal),
+                "contracts": int(n), "entry": entry if n else None, "mark": mark,
+                "unrealized_usd": (_num(n * size * (mark - entry))
+                                   if n and mark is not None and entry is not None else 0.0),
+                "last_funding_rate": _num(last_rate.get(s)),
+            })
+        return out
 
     def _needs_you(self, now: pd.Timestamp, status: str,
                    stale_since: pd.Timestamp | None) -> list[dict]:
@@ -542,6 +618,15 @@ class PaperRunner:
             out.append({"kind": "replay_gap",
                         "text": f"Paper and replay have drifted apart by ${drift:,.2f} since "
                                 "the last downtime or manual action. This may be a bug."})
+        tc = self.state.get("target_check")
+        if tc and not tc.get("ok"):
+            diff = _num(tc.get("max_abs_diff"))
+            out.append({"kind": "target_mismatch",
+                        "text": f"The bot's target for {str(tc.get('day'))[:10]} differs from a "
+                                "fresh recomputation on Coinbase's final daily candles"
+                                + (" (a long/short flip)" if tc.get("sign_flip") else
+                                   f" (by up to {diff:.3f} of equity)" if diff is not None else "")
+                                + ". This may be a data or code bug."})
         days = self.loop.loss_limit_days
         if days and days[-1] == now.normalize():
             out.append({"kind": "loss_limit",

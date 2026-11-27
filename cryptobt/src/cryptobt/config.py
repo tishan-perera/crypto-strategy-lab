@@ -114,5 +114,9 @@ STALE_ALERT_MINUTES = 60
 OPEN_RETRY_SECONDS = 60
 # A bar's open is never filled at once it is more than this old (runner and feed share it)
 LATE_OPEN_SECONDS = 120
+# At an hourly funding settlement, how long to re-poll until Coinbase reports it (it rolls a few
+# seconds after the hour), so it is charged on the book held at the settlement. Kept well
+# inside LATE_OPEN_SECONDS - OPEN_RETRY_SECONDS.
+FUNDING_ROLL_SECONDS = 30
 COMMAND_POLL_SECONDS = 5
 REPLAY_GAP_ALERT = 0.02

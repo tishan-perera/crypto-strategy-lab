@@ -70,7 +70,9 @@ def inbox(env):
 def test_page_requires_key(env):
     status, headers, body = call(env, "GET", "/")
     assert status == 403
-    assert b"python -m cryptobt paper dashboard" in body
+    assert b"python -m cryptobt paper open" in body
+    assert b"paper url" in body and b"127.0.0.1" in body
+    assert b"paper dashboard" not in body  # fails while launchd already runs the dashboard
     assert env["store"].key().encode() not in body
     status, _, body = call(env, "GET", "/", query={"key": "wrong"})
     assert status == 403
@@ -88,7 +90,7 @@ def test_key_sets_strict_httponly_cookie(env):
     assert status == 302
     assert headers["Location"] == "/"
     assert headers["Set-Cookie"] == (
-        f"sl_key={cookie_value(env)}; HttpOnly; SameSite=Strict; Path=/")
+        f"sl_key={cookie_value(env)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000")
     assert k not in headers["Set-Cookie"]
     # parse_qs-style list values work too
     status, headers, _ = call(env, "GET", "/", query={"key": [k]})
@@ -396,3 +398,49 @@ def test_server_handler_delegates_to_handle(env):
     cls(sock, ("127.0.0.1", 50000), None)
     assert b" 405 " in bytes(sock.out) and b"Content-Security-Policy" in bytes(sock.out)
     assert len(inbox(env)) == 1
+
+
+# -- running code version --------------------------------------------------------------------
+
+def _snap_with_commit(env, commit):
+    import datetime as dt
+    now = dt.datetime.now(dt.timezone.utc)
+    env["store"].write_snapshot({"status": "running", "last_check": now.isoformat(),
+                                 "needs_you": [], "code_commit": commit})
+
+
+def test_code_changed_since_bot_start_needs_restart(env, monkeypatch):
+    monkeypatch.setattr(app, "HEAD", lambda: "b" * 40)
+    monkeypatch.setattr(app, "DASHBOARD_COMMIT", "b" * 40)
+    _snap_with_commit(env, "a" * 40)
+    status, _, body = call(env, "GET", "/api/paper", headers=cookie(env))
+    d = json.loads(body)
+    items = [n for n in d["needs_you"] if n["kind"] == "code_changed"]
+    assert len(items) == 1 and "com.cryptobt.paper-bot" in items[0]["text"]
+    assert "paper-dashboard" not in items[0]["text"]
+    assert d["running_code"] == {"bot": "a" * 40, "dashboard": "b" * 40, "checkout": "b" * 40}
+
+
+def test_dashboard_restart_also_flagged(env, monkeypatch):
+    monkeypatch.setattr(app, "HEAD", lambda: "c" * 40)
+    monkeypatch.setattr(app, "DASHBOARD_COMMIT", "b" * 40)
+    _snap_with_commit(env, "c" * 40)
+    d = json.loads(call(env, "GET", "/api/paper", headers=cookie(env))[2])
+    items = [n for n in d["needs_you"] if n["kind"] == "code_changed"]
+    assert len(items) == 1 and "com.cryptobt.paper-dashboard" in items[0]["text"]
+    assert "com.cryptobt.paper-bot " not in items[0]["text"] + " "
+
+
+def test_same_code_no_restart_item(env, monkeypatch):
+    monkeypatch.setattr(app, "HEAD", lambda: "a" * 40)
+    monkeypatch.setattr(app, "DASHBOARD_COMMIT", "a" * 40)
+    _snap_with_commit(env, "a" * 40)
+    d = json.loads(call(env, "GET", "/api/paper", headers=cookie(env))[2])
+    assert d["needs_you"] == []
+
+
+def test_unknown_versions_never_alert(env, monkeypatch):
+    monkeypatch.setattr(app, "HEAD", lambda: None)
+    _snap_with_commit(env, None)
+    d = json.loads(call(env, "GET", "/api/paper", headers=cookie(env))[2])
+    assert d["needs_you"] == []

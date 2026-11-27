@@ -119,3 +119,31 @@ def test_research_nan_becomes_none(tmp_path):
     p = research.payload(state, data_cache=tmp_path / "x")
     assert p["verdict"]["rows"][0]["values"]["x"] is None
     json.dumps(p, allow_nan=False)
+
+
+def test_verdict_evidence_for_passed_strategies():
+    fixtures = Path(__file__).parent / "fixtures" / "dashboard"
+    from cryptobt.dashboard import research
+    ev = research.payload(fixtures)["verdict"]["evidence"]
+    names = [e["strategy"] for e in ev]
+    assert "combination" not in names and names  # passed single strategies only
+    e = ev[0]
+    assert e["n_variants_total"] and e["n_variants_total"] > 0
+    assert e["holdout_sharpe"] is not None
+    assert isinstance(e["regimes"], dict)  # the trimmed fixture has no regime values
+
+
+def test_verdict_evidence_reads_trials_and_regimes(tmp_path):
+    from cryptobt.dashboard import research
+    v = {"s1_hp_trend": {"passed": True, "values": {"deflated_sharpe": 0.94, "n_trials": 6.0,
+                                                    "regime_Bull": 0.03, "regime_Bear": -0.001}},
+         "combination": {"passed": True, "values": {"deflated_sharpe": 0.0, "n_trials": 36.0}},
+         "s4_pairs_xrp_btc": {"passed": False, "values": {}}}
+    ev = research._evidence(v, {"s1_hp_trend": {"validation": {"values": {"total_return": 0.035}}}},
+                            {"s1_hp_trend": 6, "s4_pairs_xrp_btc": 18, "s2_knn": 12})
+    assert [e["strategy"] for e in ev] == ["s1_hp_trend"]
+    e = ev[0]
+    assert e["n_trials"] == 6.0 and e["n_variants_total"] == 36
+    assert e["combination_deflated_sharpe"] == 0.0 and e["combination_n_trials"] == 36.0
+    assert e["regimes"] == {"Bull": 0.03, "Bear": -0.001}
+    assert e["validation"] == {"total_return": 0.035}

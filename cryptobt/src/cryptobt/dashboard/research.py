@@ -121,7 +121,37 @@ def _strategies(selected: dict | None, counts: dict[str, int] | None) -> dict | 
     return {"rows": rows, "combination": combination}
 
 
-def _verdict(verdicts: dict | None) -> dict | None:
+def _evidence(verdicts: dict, selected: dict | None, counts: dict[str, int] | None) -> list[dict]:
+    """For each strategy that passed the holdout (not the combination): how strong the case
+    is, from numbers already recorded. Facts only; the deflated Sharpe is the one the pass bar
+    reported (it is not recomputed: that would read the holdout again)."""
+    combo = verdicts.get("combination") if isinstance(verdicts.get("combination"), dict) else {}
+    cv = combo.get("values") if isinstance(combo.get("values"), dict) else {}
+    out = []
+    for name, rec in sorted(verdicts.items()):
+        if name == "combination" or not isinstance(rec, dict) or rec.get("passed") is not True:
+            continue
+        v = rec.get("values") if isinstance(rec.get("values"), dict) else {}
+        sel = (selected or {}).get(name) if isinstance(selected, dict) else None
+        val = (sel or {}).get("validation") if isinstance(sel, dict) else None
+        out.append({
+            "strategy": name,
+            "holdout_total_return": v.get("holdout_total_return"),
+            "holdout_sharpe": v.get("holdout_sharpe"),
+            "buyhold_sharpe": v.get("buyhold_sharpe"),
+            "deflated_sharpe": v.get("deflated_sharpe"),
+            "n_trials": v.get("n_trials"),
+            "n_variants_total": None if counts is None else sum(counts.values()),
+            "combination_deflated_sharpe": cv.get("deflated_sharpe"),
+            "combination_n_trials": cv.get("n_trials"),
+            "regimes": {k[len("regime_"):]: x for k, x in v.items() if k.startswith("regime_")},
+            "validation": (val or {}).get("values") if isinstance(val, dict) else None,
+        })
+    return out
+
+
+def _verdict(verdicts: dict | None, selected: dict | None = None,
+             counts: dict[str, int] | None = None) -> dict | None:
     if verdicts is None:
         return None
     rows = []
@@ -131,7 +161,7 @@ def _verdict(verdicts: dict | None) -> dict | None:
         rows.append({"name": name, "label": rec.get("label"), "passed": rec.get("passed"),
                      "checks": rec.get("checks"), "values": rec.get("values"),
                      "weights": rec.get("weights")})
-    return {"rows": rows}
+    return {"rows": rows, "evidence": _evidence(verdicts, selected, counts)}
 
 
 def _coverage(data_cache: Path) -> dict | None:
@@ -193,11 +223,12 @@ def payload(state_dir: Path, data_cache: Path | None = None) -> dict:
     state_dir = Path(state_dir)
     data_cache = Path(data_cache) if data_cache is not None else state_dir.parent / "data_cache"
     verdicts = _read_json(state_dir / "holdout_verdicts.json")
+    selected = _read_json(state_dir / "selected.json")
+    counts = _variant_counts(state_dir / "variants.jsonl")
     return {
         "overview": _overview(state_dir, verdicts, _read_json(state_dir / "freeze.json")),
-        "strategies": _strategies(_read_json(state_dir / "selected.json"),
-                                  _variant_counts(state_dir / "variants.jsonl")),
-        "verdict": _verdict(verdicts),
+        "strategies": _strategies(selected, counts),
+        "verdict": _verdict(verdicts, selected, counts),
         "data": _data(data_cache, _read_json(state_dir / "basis.json")),
         "costs_risk": _costs_risk(),
         "readiness": _readiness(_read_json(state_dir / "replay.json")),
