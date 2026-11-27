@@ -3,8 +3,10 @@
 The archive is a ``.tar.gz`` holding ``MANIFEST.json`` and the record's files under ``paper/``.
 The manifest lists every file with its sha256, so import can verify each byte.
 
-Never archived: ``dashboard.key`` (and any leftover key temp file), ``bot.lock`` and
-``logs/*.log``. The new Mac makes its own dashboard key.
+Never archived: ``dashboard.key`` (and any leftover key temp file), ``bot.lock``,
+``logs/*.log``, ``alerts.json`` (which Needs you notifications this Mac already posted; the new
+Mac posts the open ones afresh) and any ``*.tmp`` file (a write in progress). The new Mac makes
+its own dashboard key.
 
 Import never leaves a half-written record. It unpacks into a temp directory next to the
 destination, verifies every checksum, checks that the saved state loads with this code (the
@@ -69,9 +71,15 @@ def _utc_iso() -> str:
 
 
 def _excluded(rel: PurePosixPath) -> bool:
-    """Files that never travel: the dashboard key (and its temp files), the lock, launchd logs."""
+    """Files that never travel: the dashboard key (and its temp files), the lock, launchd logs,
+    the dashboard's per-Mac notification state (and its temp files) and in-progress temp files.
+    The dashboard may still run during an export, so its files can appear and vanish."""
     name = rel.name
     if name.startswith("dashboard.key") or name == "bot.lock":
+        return True
+    if len(rel.parts) == 1 and name.startswith("alerts.json"):
+        return True
+    if name.endswith(".tmp"):
         return True
     return len(rel.parts) == 2 and rel.parts[0] == "logs" and name.endswith(".log")
 

@@ -14,6 +14,8 @@ REAL = Path(__file__).resolve().parents[1]
 @pytest.fixture
 def project(tmp_path):
     shutil.copytree(REAL / "state", tmp_path / "state")
+    for name in ("paper_protocol.json", "paper_protocol.sha256"):
+        shutil.copy2(REAL / name, tmp_path / name)
     for sym in ("BTCUSDT", "ETHUSDT"):
         d = tmp_path / "data_cache" / "klines" / sym
         d.mkdir(parents=True)
@@ -69,6 +71,27 @@ def test_missing_data_fails_unless_no_data(project):
     assert exit_code(checks) == 0
 
 
+def test_protocol_check_passes_with_tracked_protocol(project):
+    p = _by_name(_run(project))["protocol"]
+    assert p.ok and p.required
+    assert "56 days" in p.detail
+
+
+@pytest.mark.parametrize("damage", ["edit", "missing", "no_sidecar"])
+def test_edited_or_missing_protocol_fails(project, damage):
+    proto = project / "paper_protocol.json"
+    if damage == "edit":
+        proto.write_text(proto.read_text().replace('"length_days": 56', '"length_days": 84'))
+    elif damage == "missing":
+        proto.unlink()
+    else:
+        (project / "paper_protocol.sha256").unlink()
+    checks = _run(project)
+    p = _by_name(checks)["protocol"]
+    assert not p.ok and p.required
+    assert exit_code(checks) == 1
+
+
 def test_check_passes_without_agents_or_record(project):
     checks = _run(project)
     by = _by_name(checks)
@@ -80,7 +103,7 @@ def test_check_passes_without_agents_or_record(project):
 def test_cli_prints_one_line_per_check(project, capsys):
     code = cli.main(["setup", "check", "--root", str(project), "--agents-dir", str(project / "agents")])
     lines = capsys.readouterr().out.strip().splitlines()
-    assert len(lines) == 7
+    assert len(lines) == 8
     assert all(l.split()[0] in ("PASS", "FAIL", "INFO") for l in lines)
     assert code in (0, 1)
     assert "\x1b" not in "".join(lines)

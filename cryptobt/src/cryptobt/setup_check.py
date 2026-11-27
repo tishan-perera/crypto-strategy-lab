@@ -75,12 +75,26 @@ def _data(root: Path, enabled: bool) -> Check:
     return Check("data", True, True, "kline zips present for " + ", ".join(DATA_SYMBOLS))
 
 
+def _protocol(root: Path) -> Check:
+    """The 8-week paper-test protocol is fixed in advance: paper_protocol.json must match the
+    sha256 recorded next to it (the same check the bot makes before showing the Paper test)."""
+    from cryptobt.paper import protocol
+
+    proto, problem = protocol.load(root / "paper_protocol.json")
+    if proto is None:
+        return Check("protocol", False, True, problem or "paper_protocol.json can't be read")
+    return Check("protocol", True, True,
+                 f"paper_protocol.json matches paper_protocol.sha256 "
+                 f"({proto['length_days']} days from {str(proto['paper_start'])[:10]})")
+
+
 def run_checks(root: Path, data: bool = True, agents_dir: Path | None = None,
                port_probe=None) -> list[Check]:
     root = Path(root)
     agents_dir = Path(agents_dir) if agents_dir is not None else launchd.DEFAULT_AGENTS_DIR
     probe = port_probe or default_port_probe
-    checks = [_package(), _freeze(root / "state"), _holdout(root / "state"), _data(root, data)]
+    checks = [_package(), _freeze(root / "state"), _holdout(root / "state"), _data(root, data),
+              _protocol(root)]
     missing = [label for label in launchd.LABELS.values()
                if not launchd.plist_path(agents_dir, label).exists()]
     checks.append(Check("agents", not missing, False,

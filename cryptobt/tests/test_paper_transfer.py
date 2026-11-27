@@ -458,3 +458,53 @@ def test_real_failed_rollback_message_omits_nothing_changed(record, tmp_path, mo
     with pytest.raises(ImportRefused) as e:
         import_record(archive, dest, head_has_commit=_yes, replace=True)
     assert "Nothing was changed" not in str(e.value)
+
+
+# --- files and state keys added by paper-ops -------------------------------------------------
+
+def test_export_skips_alert_state_and_temp_files(record, tmp_path):
+    paper, _ = record
+    (paper / "alerts.json").write_text('{"posted": ["stopped"]}')  # per-Mac notification state
+    (paper / "alerts.json.123.abcd1234.tmp").write_text("{}")  # the dashboard mid-write
+    (paper / "state.json.9.deadbeef.tmp").write_text("{}")  # a leftover temp write
+    archive = _export(paper, tmp_path)
+    with tarfile.open(archive, "r:gz") as tf:
+        rels = set(json.loads(tf.extractfile("MANIFEST.json").read())["files"])
+        names = tf.getnames()
+    assert "state.json" in rels and "snapshot.json" in rels
+    assert not any(r.startswith("alerts.json") or r.endswith(".tmp") for r in rels)
+    assert not any("alerts.json" in n or n.endswith(".tmp") for n in names)
+
+
+def test_import_refuses_archive_carrying_alert_state(record, tmp_path):
+    paper, _ = record
+    archive = _export(paper, tmp_path)
+
+    def add_alerts(m, data):
+        if m.name != "MANIFEST.json":
+            return m, data
+        man = json.loads(data)
+        man["files"]["alerts.json"] = "0" * 64
+        return m, json.dumps(man).encode()
+
+    bad = _rewrite(archive, tmp_path / "bad.tar.gz", add_alerts)
+    with pytest.raises(ImportRefused, match="alerts.json"):
+        import_record(bad, tmp_path / "new" / "paper", head_has_commit=_yes)
+    assert not (tmp_path / "new" / "paper").exists()
+
+
+def test_record_carries_paper_ops_state_and_older_records_still_import(record, tmp_path):
+    """The merged runner writes target_check (setdefault) and code_commit (set at each start).
+    Both travel with the record, and a record without them still loads: the runner never
+    indexes them before writing them, so they are not in REQUIRED_STATE_KEYS."""
+    paper, _ = record
+    state = json.loads((paper / "state.json").read_text())
+    assert "target_check" in state and "code_commit" in state
+    assert not {"target_check", "code_commit"} & set(transfer.REQUIRED_STATE_KEYS)
+    assert all(k in state for k in transfer.REQUIRED_STATE_KEYS)
+    for k in ("target_check", "code_commit"):
+        del state[k]
+    (paper / "state.json").write_text(json.dumps(state))
+    dest = tmp_path / "new" / "paper"
+    import_record(_export(paper, tmp_path), dest, head_has_commit=_yes)
+    assert json.loads((dest / "state.json").read_text()) == state
