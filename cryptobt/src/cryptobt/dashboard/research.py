@@ -40,7 +40,7 @@ STAGES = (
     ("basis", "Coinbase basis check", "basis.json"),
 )
 
-_MONTH_FILE = re.compile(r"^(?P<sym>[A-Z0-9]+)-15m-(?P<month>\d{4}-\d{2})\.zip$")
+_MONTH_FILE = re.compile(r"(?P<sym>[A-Z0-9]+)-15m-(?P<month>\d{4}-\d{2})\.zip")  # fullmatch
 
 
 def _clean(v):
@@ -147,7 +147,7 @@ def _coverage(data_cache: Path) -> dict | None:
         except OSError:
             continue
         months = sorted(m.group("month") for n in names
-                        if (m := _MONTH_FILE.match(n)) and m.group("sym") == d.name)
+                        if (m := _MONTH_FILE.fullmatch(n)) and m.group("sym") == d.name)
         if months:
             out[d.name] = {"months": months, "first": months[0], "last": months[-1],
                            "n_months": len(months)}

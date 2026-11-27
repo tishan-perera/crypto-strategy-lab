@@ -18,6 +18,7 @@ def _cache(tmp_path):
         for m in months:
             (d / f"{sym}-15m-{m}.zip").write_bytes(b"")
         (d / "README.txt").write_text("not a month")
+        (d / f"{sym}-15m-2020-01.zip.part").write_bytes(b"")  # partial download: not a month
     return root
 
 
@@ -41,12 +42,12 @@ def test_research_payload_from_real_state_shape(tmp_path):
     rows = {r["name"]: r for r in st["rows"]}
     assert set(rows) == {"s1_hp_trend", "s2_knn", "s4_pairs_xrp_btc"}
     assert rows["s1_hp_trend"]["status"] == "validated"
-    assert rows["s1_hp_trend"]["params"] == {"lamb": 100000.0, "window": 180}
+    assert rows["s1_hp_trend"]["params"] == {"lamb": 10.0, "window": 7}
     assert rows["s1_hp_trend"]["n_variants"] == 3
     assert rows["s2_knn"]["n_variants"] == 2
     assert rows["s4_pairs_xrp_btc"]["n_variants"] == 0
     assert rows["s2_knn"]["validation"]["checks"]["profitable"] is False
-    assert st["combination"]["weights"]["s1_hp_trend"] > 0.5
+    assert st["combination"]["weights"]["s1_hp_trend"] == 0.6
 
     v = {r["name"]: r for r in p["verdict"]["rows"]}
     assert v["s1_hp_trend"]["checks"]["survives_2x"] is True
@@ -57,7 +58,7 @@ def test_research_payload_from_real_state_shape(tmp_path):
     assert d["symbols"]["BTCUSDT"]["first"] == "2021-01"
     assert d["symbols"]["BTCUSDT"]["last"] == "2026-10"
     assert d["symbols"]["ETHUSDT"]["n_months"] == 1
-    assert d["basis"]["symbols"]["BTC"]["product_id"] == "BIP-20DEC30-CDE"
+    assert d["basis"]["symbols"]["BTC"]["product_id"] == "BTC-TEST"
 
     c = p["costs_risk"]
     assert c["taker_fee_bps"] == config.TAKER_FEE_BPS
@@ -68,9 +69,9 @@ def test_research_payload_from_real_state_shape(tmp_path):
     assert c["cost_stress_multiplier"] == config.COST_STRESS_MULTIPLIER
 
     r = p["readiness"]
-    assert r["min_capital"] == 5000.0
+    assert r["min_capital"] == 200.0
     assert r["drawdown_500_ok"] is True and r["reference_tracks"] is True
-    assert r["capital_grid"][0] == 500.0
+    assert r["capital_grid"] == [100.0, 200.0, 400.0]
     assert r["runs"] and r["tracking_definition"]
     assert len(r["checklist"]) == 8
     assert all(item["status"] == "todo" and item["text"] for item in r["checklist"])

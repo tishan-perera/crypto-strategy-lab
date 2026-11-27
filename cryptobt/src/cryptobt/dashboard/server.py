@@ -25,6 +25,7 @@ def make_handler(*, store, state_dir: Path, static_dir: Path, port: int):
     class Handler(BaseHTTPRequestHandler):
         server_version = "cryptobt-dashboard"
         sys_version = ""
+        timeout = 10  # seconds; a stalled client can't hold a thread forever
 
         def _dispatch(self, method: str) -> None:
             url = urlsplit(self.path)

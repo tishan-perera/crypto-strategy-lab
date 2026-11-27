@@ -6,7 +6,9 @@ commands into the bot's inbox; it never trades and has no route that could switc
 Security, checked on every request:
 - ``Host`` must be ``127.0.0.1:<port>`` or ``localhost:<port>`` (blocks DNS rebinding).
 - ``GET /?key=<k>`` with the right key sets an HttpOnly, SameSite=Strict cookie and
-  redirects to ``/``; every other GET needs that cookie.
+  redirects to ``/``; every other GET needs that cookie. The cookie holds
+  HMAC-SHA256(key, "cookie"), not the key, so a leaked cookie can't stand in for the
+  ``X-Dashboard-Key`` header that POSTs need.
 - ``POST /api/command`` also needs ``X-Dashboard-Key``, an ``Origin`` equal to the
   dashboard's own origin, ``Content-Type: application/json`` and a body of at most 1 KB.
 - Keys are compared in constant time and never echoed except into the served page.
@@ -14,6 +16,7 @@ Security, checked on every request:
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import hmac
 import html
 import json
@@ -30,7 +33,7 @@ ALIVE_WINDOW = dt.timedelta(minutes=30)  # 2 bars
 CONFIRM = {"flatten": "FLATTEN", "stop": "STOP"}
 FONTS_DIR = Path(__file__).resolve().parents[1] / "report" / "assets"
 FONTS = frozenset({"Inter-Regular.ttf", "Inter-SemiBold.ttf", "JetBrainsMono-Regular.ttf"})
-STATIC_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
+STATIC_NAME = re.compile(r"[A-Za-z0-9._-]+")  # used with fullmatch
 CONTENT_TYPES = {
     ".css": "text/css; charset=utf-8",
     ".js": "text/javascript; charset=utf-8",
@@ -120,8 +123,14 @@ def _cookie_values(header: str | None) -> list[str]:
     return out
 
 
+def cookie_value(key: str) -> str:
+    """What the cookie holds: derived from the key, never the key itself."""
+    return hmac.new(key.encode("utf-8"), b"cookie", hashlib.sha256).hexdigest()
+
+
 def _has_cookie(h: dict[str, str], key: str) -> bool:
-    return any(_same(v, key) for v in _cookie_values(h.get("cookie")))
+    expected = cookie_value(key)
+    return any(_same(v, expected) for v in _cookie_values(h.get("cookie")))
 
 
 # -- routes -----------------------------------------------------------------
@@ -132,7 +141,7 @@ def _page(static_dir: Path, key: str) -> Response:
     except (OSError, ValueError):
         return _text(500, "Dashboard page is missing (static/index.html).")
     meta = f'<meta name="dashboard-key" content="{html.escape(key, quote=True)}">'
-    m = re.search(r"<head(\s[^>]*)?>", text, flags=re.IGNORECASE)
+    m = re.search(r"<head(?:\s[^>]*)?>", text, flags=re.IGNORECASE)
     if m is None:
         return _text(500, "Dashboard page has no <head>.")
     text = text[:m.end()] + meta + text[m.end():]
@@ -173,7 +182,7 @@ def _static(name: str, static_dir: Path) -> Response:
             return _text(404, "Not found")
         path = FONTS_DIR / fname
     else:
-        if not STATIC_NAME.match(name) or name.startswith("."):
+        if not STATIC_NAME.fullmatch(name) or name.startswith("."):
             return _text(404, "Not found")
         path = Path(static_dir) / name
     ctype = CONTENT_TYPES.get(path.suffix.lower())
@@ -230,8 +239,8 @@ def handle(method: str, path: str, query: dict, headers: dict, body: bytes, *, s
                 if not _same(given, key):
                     return _resp(403, FORBIDDEN_PAGE, CONTENT_TYPES[".html"])
                 return _resp(302, b"", Location="/",
-                             **{"Set-Cookie": f"{COOKIE}={key}; HttpOnly; SameSite=Strict; "
-                                              "Path=/"})
+                             **{"Set-Cookie": f"{COOKIE}={cookie_value(key)}; HttpOnly; "
+                                              "SameSite=Strict; Path=/"})
             if not _has_cookie(h, key):
                 return _resp(403, FORBIDDEN_PAGE, CONTENT_TYPES[".html"])
             return _page(static_dir, key)

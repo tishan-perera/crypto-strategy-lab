@@ -1,18 +1,18 @@
 {
-  "since": "2025-07-01",
+  "since": "2000-01-01",
   "status": "ok",
   "symbols": {
     "BTC": {
-      "mean_abs_bps": 6.706064080064794,
-      "n_days": 471,
-      "p95_abs_bps": 15.050973538805694,
-      "product_id": "BIP-20DEC30-CDE"
+      "mean_abs_bps": 1.0,
+      "n_days": 10,
+      "p95_abs_bps": 2.0,
+      "product_id": "BTC-TEST"
     },
     "ETH": {
-      "mean_abs_bps": 7.648827684074452,
-      "n_days": 471,
-      "p95_abs_bps": 20.15084993447968,
-      "product_id": "ETP-20DEC30-CDE"
+      "mean_abs_bps": 1.5,
+      "n_days": 10,
+      "p95_abs_bps": 2.5,
+      "product_id": "ETH-TEST"
     }
   }
 }

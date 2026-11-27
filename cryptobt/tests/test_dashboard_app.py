@@ -1,5 +1,7 @@
 """Security and routing of the local dashboard's request handler (no sockets)."""
 import datetime as dt
+import hashlib
+import hmac
 import json
 import shutil
 from pathlib import Path
@@ -39,8 +41,12 @@ def call(env, method, path, *, query=None, headers=None, body=b"", now=NOW):
     return app.handle(method, path, query or {}, h, body, now=now, **env)
 
 
+def cookie_value(env):
+    return hmac.new(env["store"].key().encode(), b"cookie", hashlib.sha256).hexdigest()
+
+
 def cookie(env):
-    return {"Cookie": f"sl_key={env['store'].key()}"}
+    return {"Cookie": f"sl_key={cookie_value(env)}"}
 
 
 def post_headers(env, **over):
@@ -71,6 +77,9 @@ def test_page_requires_key(env):
     assert env["store"].key().encode() not in body
     status, _, _ = call(env, "GET", "/", headers={"Cookie": "sl_key=wrong"})
     assert status == 403
+    # the raw key is not a valid cookie: only the derived value is
+    status, _, _ = call(env, "GET", "/", headers={"Cookie": f"sl_key={env['store'].key()}"})
+    assert status == 403
 
 
 def test_key_sets_strict_httponly_cookie(env):
@@ -78,7 +87,9 @@ def test_key_sets_strict_httponly_cookie(env):
     status, headers, _ = call(env, "GET", "/", query={"key": k})
     assert status == 302
     assert headers["Location"] == "/"
-    assert headers["Set-Cookie"] == f"sl_key={k}; HttpOnly; SameSite=Strict; Path=/"
+    assert headers["Set-Cookie"] == (
+        f"sl_key={cookie_value(env)}; HttpOnly; SameSite=Strict; Path=/")
+    assert k not in headers["Set-Cookie"]
     # parse_qs-style list values work too
     status, headers, _ = call(env, "GET", "/", query={"key": [k]})
     assert status == 302
@@ -150,7 +161,7 @@ def test_api_research_served(env):
     status, _, body = call(env, "GET", "/api/research", headers=cookie(env))
     assert status == 200
     d = json.loads(body)
-    assert d["verdict"] is not None and d["readiness"]["min_capital"] == 5000.0
+    assert d["verdict"] is not None and d["readiness"]["min_capital"] == 200.0
 
 
 def test_unknown_route_404(env):
@@ -240,6 +251,9 @@ def test_post_without_header_refused(env):
     assert post(env, {"cmd": "pause"}, **{"X-Dashboard-Key": "wrong"})[0] == 403
     assert post(env, {"cmd": "pause"}, Cookie=None)[0] == 403
     assert post(env, {"cmd": "pause"}, Cookie="sl_key=wrong")[0] == 403
+    # the cookie value can't stand in for the header, nor the raw key for the cookie
+    assert post(env, {"cmd": "pause"}, **{"X-Dashboard-Key": cookie_value(env)})[0] == 403
+    assert post(env, {"cmd": "pause"}, Cookie=f"sl_key={env['store'].key()}")[0] == 403
     assert post(env, {"cmd": "pause"}, **{"X-Dashboard-Key": "é"})[0] == 403
     assert inbox(env) == []
 
@@ -302,18 +316,37 @@ def test_get_command_not_allowed(env):
 
 # -- server wiring ----------------------------------------------------------
 
-def test_server_binds_loopback_only():
+def test_server_binds_loopback_only(env, monkeypatch):
     import http.server
 
-    assert server.BIND_HOST == "127.0.0.1"
-    cls = server.make_handler(store=None, state_dir=Path("s"), static_dir=Path("st"), port=PORT)
-    assert issubclass(cls, http.server.BaseHTTPRequestHandler)
-    assert server.address(PORT) == ("127.0.0.1", PORT)
-    import inspect
+    seen = {}
 
-    src = inspect.getsource(server)
-    assert "0.0.0.0" not in src
-    assert "ThreadingHTTPServer" in src
+    class FakeServer:
+        def __init__(self, addr, handler):
+            seen["addr"], seen["handler"] = addr, handler
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def serve_forever(self):
+            seen["served"] = True
+
+    monkeypatch.setattr(server, "ThreadingHTTPServer", FakeServer)
+    server.serve(port=9123, store=env["store"], state_dir=env["state_dir"],
+                 static_dir=env["static_dir"])
+    assert seen["addr"] == ("127.0.0.1", 9123) and seen["served"]
+    assert issubclass(seen["handler"], http.server.BaseHTTPRequestHandler)
+    assert seen["handler"].timeout == 10
+    assert server.BIND_HOST == "127.0.0.1"
+
+
+def test_static_name_needs_full_match(env):
+    # "$" would accept a trailing newline; the name must match in full
+    assert call(env, "GET", "/static/app.css\n", headers=cookie(env))[0] == 404
+    assert app.STATIC_NAME.fullmatch("app.css\n") is None
 
 
 class _FakeSock:
@@ -331,24 +364,28 @@ class _FakeSock:
     def sendall(self, b):
         self.out += b
 
+    def settimeout(self, t):
+        self.timeout = t
+
 
 def test_server_handler_delegates_to_handle(env):
     cls = server.make_handler(store=env["store"], state_dir=env["state_dir"],
                               static_dir=env["static_dir"], port=PORT)
     k = env["store"].key()
     body = json.dumps({"cmd": "pause"}).encode()
-    raw = (f"POST /api/command HTTP/1.1\r\nHost: {HOST}\r\nCookie: sl_key={k}\r\n"
+    raw = (f"POST /api/command HTTP/1.1\r\nHost: {HOST}\r\nCookie: sl_key={cookie_value(env)}\r\n"
            f"X-Dashboard-Key: {k}\r\nOrigin: {ORIGIN}\r\nContent-Type: application/json\r\n"
            f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode() + body
     sock = _FakeSock(raw)
     cls(sock, ("127.0.0.1", 50000), None)
+    assert sock.timeout == 10
     out = bytes(sock.out)
     assert out.startswith(b"HTTP/1.0 202") or out.startswith(b"HTTP/1.1 202")
     assert b"X-Frame-Options: DENY" in out
     assert [c["cmd"] for c in inbox(env)] == ["pause"]
     # an oversize body is cut at MAX_BODY + 1 and refused, never enqueued
     big = b"{" + b" " * 5000 + b"}"
-    raw = (f"POST /api/command HTTP/1.1\r\nHost: {HOST}\r\nCookie: sl_key={k}\r\n"
+    raw = (f"POST /api/command HTTP/1.1\r\nHost: {HOST}\r\nCookie: sl_key={cookie_value(env)}\r\n"
            f"X-Dashboard-Key: {k}\r\nOrigin: {ORIGIN}\r\nContent-Type: application/json\r\n"
            f"Content-Length: {len(big)}\r\n\r\n").encode() + big
     sock = _FakeSock(raw)
