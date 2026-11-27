@@ -17,7 +17,7 @@ from collections.abc import Callable
 import pandas as pd
 
 from cryptobt.bot.feed import FutureDataRequested
-from cryptobt.config import OPEN_RETRY_SECONDS
+from cryptobt.config import LATE_OPEN_SECONDS, OPEN_RETRY_SECONDS
 from cryptobt.data.load import _resample
 from cryptobt.paper.coinbase import MarketDataError
 
@@ -64,10 +64,16 @@ def _as_daily(df: pd.DataFrame) -> pd.DataFrame:
 
 def _final_row(candle: pd.Series | None, known_open: float, prev_close: float,
                missed_open: bool) -> dict:
-    """A bar's final row. Missing or zero-volume candle -> stale, close forward-filled from
+    """A bar's final row. Missing or zero-volume candle -> close forward-filled from
     ``prev_close``, open kept if known. A real candle for a bar whose open was missed at
     ``wait_open`` keeps Coinbase's OHLCV but stays stale, so a replay of the stored bars skips
-    it exactly as the paper bot did."""
+    it exactly as the paper bot did.
+
+    The stored ``stale`` flag is what the open half saw, because that is all a replay reads it
+    for: a missing final candle (fetch failed or not served) on a bar whose open was known and
+    live keeps ``stale=False``, so a replay trades it as the paper bot did. Without a known
+    open (missed, or a backfilled or primed bar), a missing candle is stale. A zero-volume
+    final candle is stale."""
     live = candle is not None and _finite(candle["volume"]) and float(candle["volume"]) > 0
     if live:
         row = {c: float(candle[c]) for c in _COLS}
@@ -90,7 +96,7 @@ def _final_row(candle: pd.Series | None, known_open: float, prev_close: float,
             "close": close,
             "volume": float(candle["volume"]) if candle is not None
             and _finite(candle["volume"]) else 0.0,
-            "stale": True}
+            "stale": not (candle is None and _finite(known_open) and not missed_open)}
 
 
 class LiveFeed:
@@ -211,29 +217,56 @@ class LiveFeed:
 
     def wait_open(self, t) -> None:
         """Poll until bar t's candle (and so its open) exists, for at most
-        OPEN_RETRY_SECONDS. A symbol whose open never arrives gets open=NaN, stale=True."""
+        OPEN_RETRY_SECONDS. A symbol whose open never arrives gets open=NaN, stale=True.
+
+        Funding for t is decided first, so all blocking work is done before the open is
+        accepted. An open is accepted only while ``clock() - t <= LATE_OPEN_SECONDS``, checked
+        before each poll and after each fetch returns: a candle that only arrives later (slow
+        client retries, the Mac asleep mid-poll) leaves that symbol's open NaN and stale, so
+        nothing fills at an open from the past and the stored row is stale too."""
         t = _utc(t)
+        self._fetch_funding(t)
         if t not in self._closed:
             opens: dict[str, float] = {}
             pending = list(self.symbols)
             deadline = self._clock() + OPEN_RETRY_SECONDS
-            while True:
+            late = False
+            while not late:
                 for s in list(pending):
+                    if self.open_is_late(t):
+                        late = True
+                        break
                     try:
                         got = self.client.candles(self.products[s], "FIFTEEN_MINUTE", t, t + BAR)
                     except MarketDataError:
                         continue
+                    if self.open_is_late(t):  # the fetch itself took too long
+                        late = True
+                        break
                     if t in got.index and _finite(got.at[t, "open"]):
                         opens[s] = float(got.at[t, "open"])
                         pending.remove(s)
-                if not pending or self._clock() >= deadline:
+                if late or not pending or self._clock() >= deadline:
                     break
                 self._sleep(POLL_SECONDS)
             for s in self.symbols:
                 o = opens.get(s, math.nan)
                 self._rows[s][t] = {"open": o, "stale": not _finite(o)}
             self._opened.add(t)
-        self._fetch_funding(t)
+
+    def open_is_late(self, t) -> bool:
+        """True once bar t's open is more than LATE_OPEN_SECONDS old by the injected clock."""
+        return self._clock() - _utc(t).timestamp() > LATE_OPEN_SECONDS
+
+    def miss_open(self, t) -> None:
+        """Mark bar t's open as missed for every symbol (open NaN, stale), as if it never
+        arrived; the runner's own lateness check after ``wait_open``. A closed bar is left."""
+        t = _utc(t)
+        if t in self._closed:
+            return
+        for s in self.symbols:
+            self._rows[s][t] = {"open": math.nan, "stale": True}
+        self._opened.add(t)
 
     def restore_open(self, t, rows: dict[str, dict]) -> None:
         """After a restart: re-install bar t's open half (``open`` and ``stale`` per symbol, as

@@ -561,3 +561,143 @@ def test_close_that_blocks_makes_the_open_late(tmp_path, bars):
     assert pd.Timestamp(st["last_opened"]) == P0  # 10:30's open was 3 minutes old: not used
     assert not fills_at(runner, hm(95, 10, 30))
     assert pd.Timestamp(store.read_snapshot()["next_check"]) == hm(95, 10, 45)
+
+
+# --- final-review fixes: late opens, no-target day, failed close, backfill failure ---------
+
+class SlowOpenClient(FakeClient):
+    """Bar ``hide_bar``'s candle is not served before the fake clock reaches ``hide_until``."""
+
+    hide_bar = hide_until = None
+
+    def candles(self, pid, granularity, start, end):
+        df = super().candles(pid, granularity, start, end)
+        if (granularity == "FIFTEEN_MINUTE" and self.hide_until is not None
+                and self.clock.ts() < self.hide_until):
+            df = df[df.index != self.hide_bar]
+        return df
+
+
+def test_late_arriving_open_not_filled(tmp_path, bars):
+    clock = FakeClock(T0)
+    jumped = []
+
+    def sleep(s):  # the Mac sleeps for two hours during wait_open's first poll pause
+        if not jumped and clock.ts() >= P0:
+            jumped.append(1)
+            clock.now += 2 * 3600
+        else:
+            clock.sleep(s)
+
+    runner, client, store = make_runner(tmp_path, bars, clock, client_cls=SlowOpenClient,
+                                        sleep=sleep)
+    runner.feed._sleep = sleep
+    client.hide_bar, client.hide_until = P0, P0 + 3 * SEC  # the first poll misses the candle
+    clock.set(P0 + SEC)
+    assert runner.run_once() is None
+    assert jumped  # the candle exists by now, but its open is two hours old
+    assert not fills_at(runner, P0), "filled at an open two hours in the past"
+    assert runner.exchange.fills == []
+    assert all(bool(r["stale"]) and pd.isna(r["open"]) for r in runner.feed.bar(P0).values())
+    assert "stale" in kinds(store)
+    # the next boundary closes P0: the stored row is stale, so a replay skips it too
+    run_until(runner, clock, clock.ts().floor(BAR) + BAR)
+    for s in SYMS:
+        assert bool(store.bars(s).loc[P0, "stale"])
+    assert "downtime" in kinds(store)
+
+
+def test_open_accepted_within_deadline(tmp_path, bars):
+    clock = FakeClock(T0)
+    runner, client, store = make_runner(tmp_path, bars, clock, client_cls=SlowOpenClient)
+    client.hide_bar, client.hide_until = P0, P0 + 100 * SEC  # arrives 100 s after the open
+    clock.set(P0 + 70 * SEC)  # a slow start, still inside LATE_OPEN_SECONDS
+    assert runner.run_once() is None
+    assert fills_at(runner, P0)
+    assert all(not r["stale"] for r in runner.feed.bar(P0).values())
+    assert not [e for e in store.events() if e.get("late_open")]
+
+
+def test_runner_rechecks_lateness_after_wait_open(tmp_path, bars):
+    clock = FakeClock(T0)
+    runner, _, store = make_runner(tmp_path, bars, clock)
+    orig = runner.feed.wait_open
+
+    def slow_wait(t):  # the feed accepts the open, then something blocks for 5 minutes
+        orig(t)
+        clock.sleep(300)
+
+    runner.feed.wait_open = slow_wait
+    clock.set(P0 + SEC)
+    assert runner.run_once() is None
+    assert not fills_at(runner, P0)
+    late = [e for e in store.events() if e["kind"] == "check" and e.get("late_open")]
+    assert len(late) == 1 and pd.Timestamp(late[0]["bar"]) == P0
+    runner.feed.wait_open = orig
+    run_until(runner, clock, hm(95, 10, 45))
+    for s in SYMS:
+        assert bool(store.bars(s).loc[P0, "stale"])
+
+
+def test_blocking_prep_runs_before_open_poll(tmp_path, bars):
+    clock = FakeClock(hm(95, 23, 52))
+    runner, client, _ = make_runner(tmp_path, bars, clock)
+    order = []
+    orig_candles, orig_funding = client.candles, client.funding
+    client.candles = lambda pid, g, s, e: (order.append(("candles", g, s)),
+                                           orig_candles(pid, g, s, e))[1]
+    client.funding = lambda pid: (order.append(("funding",)), orig_funding(pid))[1]
+    b = day(96)
+    clock.set(b + SEC)
+    assert runner.run_once() is None
+    first_poll = order.index(("candles", "FIFTEEN_MINUTE", b))
+    assert any(o[:2] == ("candles", "ONE_DAY") for o in order[:first_poll])  # daily refresh
+    assert ("funding",) in order[:first_poll]
+    assert all(o[0] == "candles" and o[1] == "FIFTEEN_MINUTE" for o in order[first_poll:])
+
+
+class MissingDayClient(FakeClient):
+    """Coinbase never serves the daily candle of ``missing_day``."""
+
+    missing_day = None
+
+    def candles(self, pid, granularity, start, end):
+        df = super().candles(pid, granularity, start, end)
+        if granularity == "ONE_DAY" and self.missing_day is not None:
+            df = df[df.index != self.missing_day]
+        return df
+
+
+def test_no_target_day_logged_and_explained(tmp_path, bars):
+    clock = FakeClock(hm(96, 22, 7))
+    runner, client, store = make_runner(tmp_path, bars, clock, client_cls=MissingDayClient)
+    run_until(runner, clock, hm(96, 23, 45))
+    client.missing_day = day(96)  # day 97's target needs day 96's candle
+    runner.feed._rows = {s: {} for s in SYMS}  # and no 15-minute fallback either
+    run_until(runner, clock, hm(97, 0, 15))
+    assert day(97) not in runner.loop.recorded_targets
+    d = day(97).strftime("%Y-%m-%d")
+    checks = [e for e in store.events() if e["kind"] == "check" and "no_target_day" in e]
+    assert [e["no_target_day"] for e in checks] == [d]  # once, at the day's first open
+    assert d in runner.state["explained_days"]
+
+
+def test_failed_close_on_traded_bar_keeps_parity(tmp_path, bars):
+    clock = FakeClock(T0)
+    runner, client, store = make_runner(tmp_path, bars, clock)
+    run_until(runner, clock, P0)
+    assert fills_at(runner, P0)  # P0 traded
+    client.fail_candles = 8  # every close_bar fetch for P0 fails (2 symbols x 4 tries)
+    end = hm(96, 1)
+    run_until(runner, clock, end)
+    for s in SYMS:
+        row = store.bars(s).loc[P0]
+        assert not bool(row["stale"])  # the open was live: the loop could trade
+        assert row["volume"] == 0.0
+        assert row["close"] == bars[s].loc[P0 - 2 * BAR, "close"]  # forward-filled
+    stored = {s: store.bars(s) for s in SYMS}
+    res = replay(runner.loop.strategy, stored, no_funding(SYMS), PAPER_CAPITAL, P0, end,
+                 targets=runner.loop.recorded_targets)
+    assert runner.exchange.fills == res.fills
+    assert runner.loop.equity_close == res.equity.iloc[-1]
+    assert "downtime" not in kinds(store)

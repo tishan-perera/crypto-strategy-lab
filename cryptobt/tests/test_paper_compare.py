@@ -195,9 +195,15 @@ def test_runner_snapshot_includes_comparison(tmp_path, bars, monkeypatch):
     monkeypatch.setattr(runner_mod, "compare_paper",
                         lambda *a, **k: (calls.append(a), forced)[1])
     run_until(runner, clock, hm(96, 23, 45))
-    assert calls == []  # only at the last bar of a UTC day
+    assert calls == []  # only once a UTC day's last bar has closed
     run_until(runner, clock, hm(97, 0))
     assert len(calls) == 1
+    # run after the 00:00 open (the rebalance is not delayed), covering the completed day
+    seen = calls[0][1]
+    assert pd.Timestamp(seen["last_opened"]) == hm(97, 0)
+    assert pd.Timestamp(seen["last_closed"]) == hm(96, 23, 45)
+    assert day(97) in {pd.Timestamp(d) for d in seen["loop"]["recorded_targets"]}
+    assert store.load_state()["compare_pending"] is False
     snap = store.read_snapshot()
     assert snap["comparison"]["alert"] is True
     item = [n for n in snap["needs_you"] if n["kind"] == "replay_gap"]
@@ -222,6 +228,39 @@ def test_comparison_failure_does_not_crash_runner(tmp_path, bars, monkeypatch):
     assert len(checks) == 1 and "replay exploded" in checks[0]["error"]
     assert store.read_snapshot()["comparison"] == before
     assert pd.Timestamp(store.load_state()["last_opened"]) == hm(97, 0, 15)
+
+
+def test_comparison_runs_after_open_not_inside_close(tmp_path, bars, monkeypatch):
+    clock = FakeClock(hm(95, 22, 7))
+    runner, _, store = make_runner(tmp_path, bars, clock)
+    run_until(runner, clock, hm(95, 23, 45))
+    order = []
+    orig_open = runner.loop.on_bar_open
+    runner.loop.on_bar_open = lambda t: (order.append(("open", t)), orig_open(t))[1]
+    real = runner_mod.compare_paper
+    monkeypatch.setattr(runner_mod, "compare_paper",
+                        lambda *a, **k: (order.append(("compare",)), real(*a, **k))[1])
+    run_until(runner, clock, hm(96, 0))
+    assert order == [("open", hm(96, 0)), ("compare",)]
+    assert runner.state["comparison"]["days"] == 1
+
+
+def test_comparison_still_runs_when_midnight_open_is_late(tmp_path, bars):
+    clock = FakeClock(hm(95, 22, 7))
+    runner, _, store = make_runner(tmp_path, bars, clock)
+    run_until(runner, clock, hm(95, 23, 45))
+    orig = runner.feed.close_bar
+
+    def slow_close(t):  # an outage at the 23:45 close: the 00:00 open is then skipped
+        clock.sleep(180)
+        orig(t)
+
+    runner.feed.close_bar = slow_close
+    clock.set(hm(96, 0) + SEC)
+    assert runner.run_once() is None
+    assert pd.Timestamp(store.load_state()["last_opened"]) == hm(95, 23, 45)
+    assert runner.state["comparison"] is not None and runner.state["comparison"]["days"] == 1
+    assert store.load_state()["compare_pending"] is False
 
 
 # --- backfill of bars missed during downtime ----------------------------------------------
@@ -281,6 +320,36 @@ def test_runner_backfills_gap_without_trading_it(tmp_path, bars):
     assert cmp["days_with_downtime_or_manual"] == 1 and cmp["alert"] is False
 
 
+def test_runner_logs_backfill_failure(tmp_path, bars):
+    clock = FakeClock(T0)
+    runner, client, store = make_runner(tmp_path, bars, clock)
+    run_until(runner, clock, hm(95, 10, 30))
+    orig = client.candles
+
+    def flaky(pid, granularity, start, end):  # only the backfill's range fails
+        if granularity == "FIFTEEN_MINUTE" and start == hm(95, 10, 45):
+            raise MarketDataError("down")
+        return orig(pid, granularity, start, end)
+
+    client.candles = flaky
+    clock.set(hm(95, 13) + SEC)  # slept 10:31 to 13:00
+    assert runner.run_once() is None
+    assert pd.Timestamp(store.load_state()["last_opened"]) == hm(95, 13)  # the bot went on
+    checks = [e for e in store.events() if e["kind"] == "check" and e.get("backfill_failed")]
+    assert len(checks) == 1
+    assert pd.Timestamp(checks[0]["from"]) == hm(95, 10, 45)
+    assert pd.Timestamp(checks[0]["to"]) == hm(95, 13)
+
+
+def test_runner_no_backfill_check_when_backfill_succeeds(tmp_path, bars):
+    clock = FakeClock(T0)
+    runner, _, store = make_runner(tmp_path, bars, clock)
+    run_until(runner, clock, hm(95, 10, 30))
+    clock.set(hm(95, 13) + SEC)
+    assert runner.run_once() is None
+    assert not [e for e in store.events() if e.get("backfill_failed")]
+
+
 # --- R17 on the runner's own record: pauses that persist ------------------------------------
 
 def _flipping_targets(strategy, daily, funding):
@@ -331,13 +400,17 @@ def test_stale_pause_no_false_alert(tmp_path, bars, monkeypatch):
     clock = FakeClock(hm(96, 20, 7))
     runner, client, store = make_runner(tmp_path, bars, clock, client_cls=EthOutageClient)
     run_until(runner, clock, hm(96, 23))
-    # ETH's final candles stop for 13 hours, across the 00:00 rebalance
-    client.outage_from, client.outage_to = hm(96, 23), hm(97, 12)
-    run_until(runner, clock, hm(97, 11, 45))
+    # ETH's final candles stop for 17 hours, across the 00:00 rebalance (long enough that
+    # the gap exceeds the alert threshold now that live-open bars are stored not stale)
+    client.outage_from, client.outage_to = hm(96, 23), hm(97, 16)
+    run_until(runner, clock, hm(97, 15, 45))
     assert "stale" in kinds(store)
-    assert not [f for f in runner.exchange.fills if hm(96, 23, 45) <= f.ts <= hm(97, 11, 45)]
+    assert not [f for f in runner.exchange.fills if hm(96, 23, 45) <= f.ts <= hm(97, 15, 45)]
     assert not bool(store.bars("BTCUSDT").loc[hm(97, 0), "stale"])  # the replay trades BTC
-    assert bool(store.bars("ETHUSDT").loc[hm(97, 0), "stale"])
+    # ETH's open was live, only its final candle is missing: stored not stale (close
+    # forward-filled), so the replay trades both coins; the stale pause explains the days
+    eth = store.bars("ETHUSDT").loc[hm(97, 0)]
+    assert not bool(eth["stale"]) and eth["volume"] == 0.0
     run_until(runner, clock, hm(98, 0))  # closes day 97's 23:45 bar
     assert D[96] in runner.state["explained_days"] and D[97] in runner.state["explained_days"]
     assert abs(runner.state["comparison"]["gap_pct"]) > REPLAY_GAP_ALERT  # replay traded BTC

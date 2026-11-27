@@ -8,7 +8,7 @@ import pytest
 from cryptobt.bot.exchange import SimulatedExchange
 from cryptobt.bot.feed import FutureDataRequested
 from cryptobt.bot.loop import BotLoop, record_targets, replay
-from cryptobt.config import OPEN_RETRY_SECONDS, PAPER_CAPITAL
+from cryptobt.config import LATE_OPEN_SECONDS, OPEN_RETRY_SECONDS, PAPER_CAPITAL
 from cryptobt.data.load import _resample
 from cryptobt.paper.coinbase import MarketDataError
 from cryptobt.paper.feed import LiveFeed
@@ -231,6 +231,49 @@ def test_open_retries_market_data_error():
     assert all(b[s]["open"] == bars[s].loc[t, "open"] and not b[s]["stale"] for s in SYMS)
 
 
+def test_open_arriving_after_late_deadline_rejected():
+    bars = scaled_bars(3)
+    t = day(2) + 8 * BAR
+    feed, client, clock = make_feed(bars, t)
+    clock.set(t + pd.Timedelta(seconds=100))  # prep took 100 s; the candle exists already
+    orig = client.candles
+
+    def slow(pid, granularity, start, end):  # each candle call takes 30 s (client retries)
+        got = orig(pid, granularity, start, end)
+        clock.sleep(30)
+        return got
+
+    client.candles = slow
+    feed.set_time(t)
+    n = len(client.candle_calls)
+    feed.wait_open(t)
+    assert clock() - t.timestamp() > LATE_OPEN_SECONDS  # the first fetch returned too late
+    for r in feed.bar(t).values():
+        assert math.isnan(r["open"]) and bool(r["stale"])
+    assert len(client.candle_calls) == n + 1  # ETH is never polled once BTC's fetch ran late
+
+
+def test_open_not_polled_once_already_late():
+    bars = scaled_bars(3)
+    t = day(2) + 8 * BAR
+    feed, client, clock = make_feed(bars, t)
+    n = len(client.candle_calls)
+    clock.set(t + pd.Timedelta(seconds=LATE_OPEN_SECONDS + 1))
+    feed.wait_open(t)
+    assert len(client.candle_calls) == n  # no poll at all
+    assert all(bool(r["stale"]) for r in feed.bar(t).values())
+
+
+def test_open_accepted_within_late_deadline():
+    bars = scaled_bars(3)
+    t = day(2) + 8 * BAR
+    feed, client, clock = make_feed(bars, t)
+    clock.set(t + pd.Timedelta(seconds=LATE_OPEN_SECONDS - 10))
+    feed.wait_open(t)
+    for s, r in feed.bar(t).items():
+        assert r["open"] == bars[s].loc[t, "open"] and not r["stale"]
+
+
 def test_zero_volume_bar_is_stale():
     bars = scaled_bars(3)
     t = day(2) + 8 * BAR
@@ -247,7 +290,7 @@ def test_zero_volume_bar_is_stale():
     assert bool(store.frame("BTCUSDT").loc[t, "stale"])
 
 
-def test_missing_final_candle_is_stale_with_ffilled_close():
+def test_missing_final_candle_ffills_close_and_keeps_live_open():
     bars = scaled_bars(3)
     t = day(2) + 8 * BAR
     feed, client, clock = make_feed(bars, t)
@@ -255,10 +298,24 @@ def test_missing_final_candle_is_stale_with_ffilled_close():
     client.drop = {(PRODUCTS["ETHUSDT"], t)}
     step_close(feed, clock, t)
     r = feed.bar(t)["ETHUSDT"]
-    assert bool(r["stale"])
+    # the open was known and live (the loop could trade): stored as the loop saw it
+    assert not bool(r["stale"])
     assert r["close"] == bars["ETHUSDT"].loc[t - BAR, "close"]
     assert r["open"] == bars["ETHUSDT"].loc[t, "open"]  # kept from wait_open
     assert r["volume"] == 0.0
+
+
+def test_missing_final_candle_with_missed_open_is_stale():
+    bars = scaled_bars(3)
+    t = day(2) + 8 * BAR
+    feed, client, clock = make_feed(bars, t)
+    client.drop = {(PRODUCTS["ETHUSDT"], t)}  # neither the open nor the final candle
+    step_open(feed, clock, t)
+    step_close(feed, clock, t)
+    r = feed.bar(t)["ETHUSDT"]
+    assert bool(r["stale"])
+    assert r["close"] == bars["ETHUSDT"].loc[t - BAR, "close"]
+    assert not bool(feed.bar(t)["BTCUSDT"]["stale"])
 
 
 def test_close_retries_then_treats_as_missing():
@@ -273,8 +330,9 @@ def test_close_retries_then_treats_as_missing():
     step_open(feed, clock, t2)
     client.fail_candles = 100
     step_close(feed, clock, t2)
-    for s, r in feed.bar(t2).items():
-        assert bool(r["stale"]) and r["close"] == bars[s].loc[t, "close"]
+    for s, r in feed.bar(t2).items():  # the open was live: not stale, close forward-filled
+        assert not bool(r["stale"]) and r["close"] == bars[s].loc[t, "close"]
+        assert r["open"] == bars[s].loc[t2, "open"]
 
 
 HOUR = 3600.0

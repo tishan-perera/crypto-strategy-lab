@@ -10,8 +10,11 @@ the dashboard snapshot after each half. Between boundaries it polls the command 
 Honesty rules:
   - Missed bars (Mac asleep, process down) are logged as ``downtime`` and never replayed: the
     loop is not called for them. A bar opened before the gap is closed with its final candle.
-  - A bar whose open is already more than ``LATE_OPEN_SECONDS`` old is never filled at; the
-    runner waits for the next boundary and counts the bar as missed.
+  - A bar whose open is more than ``LATE_OPEN_SECONDS`` old is never filled at. At the cycle
+    start the runner then waits for the next boundary and counts the bar as missed. The
+    blocking prep (daily refresh, funding) runs before the open is polled, ``wait_open``
+    rejects a candle that arrives past the deadline, and the runner re-checks after
+    ``wait_open``: a late open leaves the bar stale (no orders, stored stale).
   - With stale data (latest closed candle more than ``STALE_BARS`` old) the open half runs
     with the loop temporarily paused: no orders, except a loss-limit or requested flatten.
 """
@@ -33,6 +36,7 @@ from cryptobt.bot.loop import BotLoop
 from cryptobt.config import (
     COMMAND_POLL_SECONDS,
     DAILY_LOSS_LIMIT,
+    LATE_OPEN_SECONDS,
     PAPER_CAPITAL,
     PAPER_PRODUCTS,
     STALE_ALERT_MINUTES,
@@ -44,7 +48,6 @@ from cryptobt.paper.compare import compare_paper
 BAR = pd.Timedelta(minutes=15)
 DAY = pd.Timedelta(days=1)
 STRATEGY = "s1_hp_trend"
-LATE_OPEN_SECONDS = 120  # an open older than this at the cycle start is missed, not filled
 KEEP_COMMAND_IDS = 100
 KEEP_DOWNTIME = 200
 SNAPSHOT_EVENTS = 50
@@ -172,6 +175,7 @@ class PaperRunner:
         self.state.setdefault("funding_rates", {})  # bar -> {symbol: rate} charged there
         self.state.setdefault("comparison", None)  # latest compare_paper result
         self.state.setdefault("explained_days", [])  # days with downtime or manual action
+        self.state.setdefault("compare_pending", False)  # a UTC day closed, not yet compared
         self.feed.prime(now)
         self._event("start", first=first, paper_start=self.state["paper_start"],
                     symbols=symbols)
@@ -281,6 +285,7 @@ class PaperRunner:
             self._close(lo)
             now = max(now, self._now())  # close_bar can block (retries in an outage)
         if (now - b).total_seconds() > LATE_OPEN_SECONDS:
+            self._run_pending_compare()
             return  # b's open is in the past: wait for the next boundary
         gap = None
         if b - last > BAR:
@@ -298,6 +303,7 @@ class PaperRunner:
             except MarketDataError:
                 pass  # still offline: the stale check below keeps orders off
         self._open(b, now)
+        self._run_pending_compare()  # after the open, so the replay never delays a rebalance
         if gap is not None:
             self._backfill(last + BAR, b)
 
@@ -311,12 +317,30 @@ class PaperRunner:
             days.sort()
 
     def _backfill(self, start: pd.Timestamp, end: pd.Timestamp) -> None:
-        """Store the bars missed in a downtime gap, for the comparison's replay only."""
+        """Store the bars missed in a downtime gap, for the comparison's replay only. A gap
+        whose closed bars are all missing afterwards (``backfill`` stores nothing on a
+        ``MarketDataError``) is logged as a ``check`` with ``backfill_failed``."""
+        rng = {"from": _iso(start), "to": _iso(end)}
         try:
-            self.feed.backfill(start, end)
+            n = self.feed.backfill(start, end)
         except Exception as e:  # never let the comparison's data stop the bot
-            self._event("check", error=f"backfill failed: {type(e).__name__}: {e}")
+            self._event("check", backfill_failed=True, **rng,
+                        error=f"backfill failed: {type(e).__name__}: {e}")
             self._save()
+            return
+        if not n and end > start and not self._gap_stored(start, end):
+            self._event("check", backfill_failed=True, **rng,
+                        error="backfill stored no bars for the gap")
+            self._save()
+
+    def _gap_stored(self, start: pd.Timestamp, end: pd.Timestamp) -> bool:
+        """True if the store already holds every symbol's bars across [start, end)."""
+        want = pd.date_range(start, end, freq=BAR, inclusive="left")
+        for s in self.feed.symbols:
+            idx = self.store.bars(s).index
+            if not want.isin(idx).all():
+                return False
+        return True
 
     def _close(self, t: pd.Timestamp) -> None:
         if t not in self._opened_here:
@@ -333,13 +357,22 @@ class PaperRunner:
             self.state["peak_equity"] = peak
             self.state["max_drawdown"] = max(float(self.state["max_drawdown"]), 1 - eq / peak)
             self.state["equity_series"][t.strftime("%Y-%m-%d")] = eq
-        if t + BAR == t.normalize() + DAY:  # the last bar of a UTC day
-            self._compare()
+        if t + BAR == t.normalize() + DAY:  # the last bar of a UTC day: compare after the
+            self.state["compare_pending"] = True  # next open (see _run_pending_compare)
         days = self.loop.loss_limit_days
         for d in days[int(self.state["loss_limit_logged"]):]:
             self._event("loss_limit", day=_iso(d), bar=_iso(t), equity=_num(eq))
         self.state["loss_limit_logged"] = len(days)
         self._save()
+
+    def _run_pending_compare(self) -> None:
+        """Run the comparison owed since a UTC day's last bar closed. Called after the open
+        half (or once the open is skipped as late), so the replay never delays the 00:00
+        rebalance; it still covers the completed day (it replays up to ``last_closed``)."""
+        if self.state.get("compare_pending"):
+            self._compare()
+            self.state["compare_pending"] = False
+            self._save()
 
     def _compare(self) -> None:
         """Refresh ``state["comparison"]``; a failure is logged and keeps the previous one."""
@@ -353,7 +386,18 @@ class PaperRunner:
     def _open(self, b: pd.Timestamp, now: pd.Timestamp) -> None:
         loop = self.loop
         skipped_before = dict(self.feed.funding_skipped)
+        lo = _parse(self.state["last_opened"])
+        new_day = lo is None or lo.normalize() != b.normalize()
+        # blocking prep first (daily refresh at a new day, funding for b), so the open half
+        # makes no network call between the open becoming known and its orders
+        self.feed.set_time(b)
+        self.feed.funding_due(b)
         self.feed.wait_open(b)
+        now = max(now, self._now())
+        if (now - b).total_seconds() > LATE_OPEN_SECONDS:  # defence in depth
+            self.feed.miss_open(b)  # no fill at an open from the past; stored stale
+            self._event("check", bar=_iso(b), late_open=True,
+                        waited_seconds=int((now - b).total_seconds()))
         age = self.feed.latest_closed_age_bars(max(now, b))
         stale = age > STALE_BARS
         if stale or loop.paused or loop.flatten_requested:
@@ -372,6 +416,10 @@ class PaperRunner:
             if stale and not (was_flattening and not loop.flatten_requested):
                 loop.paused = was_paused  # (a flatten that completed leaves the loop paused)
         self._opened_here.add(b)
+        if new_day and b.normalize() not in loop.recorded_targets:
+            # the daily history lacked the day before: no new target, the old one is kept
+            self._event("check", bar=_iso(b), no_target_day=b.strftime("%Y-%m-%d"))
+            self._explain(b)
         # exactly what on_bar_open charged (cached per bar), so the replay charges it too
         rates = {s: r for s, r in self.feed.funding_due(b).items() if r}
         if rates:
