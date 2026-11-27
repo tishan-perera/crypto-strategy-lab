@@ -10,7 +10,7 @@ Guide for Claude Code working in this repo. Keep it short; details live in `docs
 
 Never break these:
 
-- Never place real orders; no Coinbase API keys or auth endpoints; network code only in `paper/coinbase.py`.
+- The paper bot's only network code is `paper/coinbase.py`, which reads public Coinbase market data. Research downloads (`data/binance.py`, the basis check) read public data only. No code may call an order or authenticated endpoint, and no API keys are used.
 - Never re-tune or re-freeze the strategy, and never re-open the holdout (`freeze`/`holdout` are one-time steps).
 - Never commit `cryptobt/paper/`, `dashboard.key` or any secret. Never print the dashboard key.
 - Never run `launchctl`, delete a paper record, or push without Tishan's explicit go-ahead. Print the commands for him instead.
@@ -89,13 +89,18 @@ Paper bot (see `docs/paper-trading.md`):
 
 ```
 ../.venv/bin/python -m cryptobt paper status
-../.venv/bin/python -m cryptobt paper run          # foreground; launchd normally runs it
 ../.venv/bin/python -m cryptobt paper start        # clear a Stop
-../.venv/bin/python -m cryptobt paper dashboard --port 8791
 ../.venv/bin/python -m cryptobt paper install      # writes plists, prints launchctl bootstrap lines
 ../.venv/bin/python -m cryptobt paper uninstall    # prints launchctl bootout and rm lines
 ../.venv/bin/python -m cryptobt paper export --out FILE
 ../.venv/bin/python -m cryptobt paper import FILE [--replace] [--allow-commit-mismatch]
+```
+
+Tishan runs these (launchd normally does), or ask first. Starting a second bot breaks the one-Mac rule, and the dashboard binds a local port:
+
+```
+../.venv/bin/python -m cryptobt paper run
+../.venv/bin/python -m cryptobt paper dashboard --port 8791
 ```
 
 `paper url` prints the dashboard link with its key. Only Tishan runs it, in his own Terminal.

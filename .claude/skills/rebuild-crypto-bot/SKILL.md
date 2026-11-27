@@ -33,7 +33,7 @@ Show, then run from the repo root:
 scripts/bootstrap.sh
 ```
 
-It needs network access to PyPI and data.binance.vision, so the sandbox may need Tishan's approval. If the network is blocked, run `scripts/bootstrap.sh --skip-data` and add the download to the manual checks for him (section C). On failure, read the hint it prints, fix the cause, and run it again; it is safe to re-run.
+It needs network access to PyPI (the package install) and data.binance.vision (the data download), so the sandbox may need Tishan's approval. If the network is blocked, `--skip-data` does not fix it, because the install step needs PyPI too. Ask Tishan to approve network access for the command, or hand `scripts/bootstrap.sh` to his own Terminal and wait for its last line. On failure, read the hint it prints, fix the cause, and run it again; it is safe to re-run.
 
 ## Step 3: Setup check
 
@@ -63,7 +63,7 @@ with the real path to the `.tar.gz`. If it refuses:
 - a commit mismatch: suggest `git pull` first. Add `--allow-commit-mismatch` only if Tishan says so.
 - a checksum or state-load failure: stop and report it. Do not work around it.
 
-If an import was interrupted, follow "If an import is interrupted" in `docs/setup.md` B and give Tishan the `mv` lines to run.
+If an import was interrupted, follow "If an import is interrupted" in `docs/setup.md` B. All of it is Tishan's: first stop the bot if it is running (`paper uninstall` and its printed `launchctl bootout` lines), then the `mv` restore lines, then `paper status` and `setup check` to confirm, then `paper install` and the `launchctl bootstrap` lines again. A hard-killed import can leave a hidden `cryptobt/.paper-import-*` temp folder. Tell Tishan it is safe for him to remove by hand once nothing is running. Claude never removes it.
 
 ## Step 6: Hand over the launch agents and the dashboard link
 
@@ -82,11 +82,13 @@ Claude never runs these. Give each one exactly, from `~/Crypto-Bot/cryptobt` unl
 - The file copy to this Mac, by AirDrop or a USB drive.
 - On this Mac, `../.venv/bin/python -m cryptobt paper install`, then the two `launchctl bootstrap` lines it prints. Writing `~/Library/LaunchAgents` is blocked in the sandbox, which is why this is his step.
 - On this Mac, `../.venv/bin/python -m cryptobt paper url`, which prints the dashboard link with its key. He opens it in his browser.
-- Any `git push`, and the `mv` lines to restore a `paper.bak-*` folder.
+- Restoring a `paper.bak-*` folder after an interrupted import: first `../.venv/bin/python -m cryptobt paper uninstall` and its printed `launchctl bootout` lines to stop the bot if it is running, then the `mv` lines, then `../.venv/bin/python -m cryptobt paper status` and `setup check`, then `paper install` and the `launchctl bootstrap` lines again.
+- Removing a leftover `cryptobt/.paper-import-*` temp folder, once nothing is running.
+- Any `git push`.
 
 ## Claude runs these, after showing them
 
-- `scripts/bootstrap.sh` (with `--skip-data`, `--skip-tests` or `--dry-run` as needed)
+- `scripts/bootstrap.sh` (with `--skip-tests` or `--dry-run` as needed), once network access is approved
 - `../.venv/bin/python -m cryptobt setup check`
 - `../.venv/bin/python -m cryptobt paper import FILE`
 

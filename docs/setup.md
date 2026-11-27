@@ -147,15 +147,38 @@ To start paper trading from day 1 on this Mac, follow [paper-trading.md](paper-t
 
 ### If an import is interrupted
 
-Import never deletes anything. If it stopped partway, or you used `--replace` and want the old record back, the earlier contents are in `cryptobt/paper.bak-<UTC time>`. Put them back with:
+Import never deletes anything. If it stopped partway, or you used `--replace` and want the old record back, the earlier contents are in `cryptobt/paper.bak-<UTC time>`. Restore them in your own Terminal, in this order:
 
-```
-cd ~/Crypto-Bot/cryptobt
-mv paper paper.failed-import
-mv paper.bak-<UTC time> paper
-```
+1. **Stop the bot first, if it is running.** A restore must never happen under a running bot.
 
-Use the exact folder name that `ls -d paper.bak-*` shows. If there is no `paper` folder, skip the first `mv`. Then run `setup check` again.
+   ```
+   cd ~/Crypto-Bot/cryptobt
+   ../.venv/bin/python -m cryptobt paper uninstall
+   ```
+
+   Run the two `launchctl bootout` lines it prints. You can skip its `rm` lines here, because step 4 rewrites those files anyway.
+
+2. **Put the old record back.**
+
+   ```
+   mv paper paper.failed-import
+   mv paper.bak-<UTC time> paper
+   ```
+
+   Use the exact folder name that `ls -d paper.bak-*` shows. If there is no `paper` folder, skip the first `mv`.
+
+3. **Confirm it.**
+
+   ```
+   ../.venv/bin/python -m cryptobt paper status
+   ../.venv/bin/python -m cryptobt setup check
+   ```
+
+   `paper status` should show the day and equity you expect.
+
+4. **Start the bot again.** Run `../.venv/bin/python -m cryptobt paper install` and the two `launchctl bootstrap` lines it prints.
+
+An import that was hard-killed (for example, the Mac lost power) can leave a hidden temp folder named `cryptobt/.paper-import-<random>`. It holds only unpacked copies from the archive, never your record. Once nothing is running, you can remove it by hand (`ls -a` shows it). Claude never removes it.
 
 ## C. Manual checks
 

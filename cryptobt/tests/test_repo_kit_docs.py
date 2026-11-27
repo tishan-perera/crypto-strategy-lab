@@ -1,7 +1,9 @@
 """Repo-kit docs and brand assets. Only the committed files are checked; nothing
 is rendered or fetched here."""
+import json
 import re
 import struct
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -109,9 +111,6 @@ def test_hero_flow_has_four_labelled_steps(name):
 # ---------------------------------------------------------------------------
 # Task 5: CLAUDE.md, README.md, docs/setup.md and the rebuild-crypto-bot skill.
 # ---------------------------------------------------------------------------
-import json
-import subprocess
-
 CLAUDE_MD = ROOT / "CLAUDE.md"
 README = ROOT / "README.md"
 SETUP_MD = ROOT / "docs" / "setup.md"
@@ -130,6 +129,11 @@ CLAUDE_SECTIONS = [
     "## Working conventions",
     "## Brand",
 ]
+NETWORK_RULE = (
+    "The paper bot's only network code is `paper/coinbase.py`, which reads public Coinbase market "
+    "data. Research downloads (`data/binance.py`, the basis check) read public data only. No code "
+    "may call an order or authenticated endpoint, and no API keys are used."
+)
 TAGLINE = "AI-built research harness and paper-trading bot for crypto perpetual futures. Paper only."
 
 
@@ -153,8 +157,11 @@ def _spec_hard_rules() -> list[str]:
 def test_claude_md_under_200_lines_and_has_hard_rules():
     text = _read(CLAUDE_MD)
     assert len(text.splitlines()) < 200
-    for phrase in ["real orders", "dashboard.key", "launchctl", "one Mac"]:
+    for phrase in ["order or authenticated endpoint", "no API keys", "dashboard.key", "launchctl",
+                   "one Mac"]:
         assert phrase in text, phrase
+    assert NETWORK_RULE in _spec_hard_rules(), "spec 5.4 network rule changed"
+    assert f"- {NETWORK_RULE}" in text
     assert "re-freeze" in text or "re-open the holdout" in text
     for rule in _spec_hard_rules():
         assert f"- {rule}" in text, f"hard rule not verbatim: {rule}"
@@ -224,6 +231,10 @@ def test_skill_frontmatter_and_human_steps():
     for phrase in ["scripts/bootstrap.sh", "paper import", "setup check", "docs/setup.md",
                    "dashboard.key", "never push"]:
         assert phrase in body.lower() if phrase == "never push" else phrase in body, phrase
+    assert "bootstrap.sh --skip-data" not in body, "--skip-data does not fix a blocked network"
+    hand_text = hand.group(1)
+    assert hand_text.index("paper uninstall", hand_text.index("Restoring")) < hand_text.index("`mv`")
+    assert ".paper-import-" in hand_text
 
 
 def test_setup_md_move_order_and_recovery():
@@ -239,6 +250,12 @@ def test_setup_md_move_order_and_recovery():
     assert order == sorted(order), "move steps out of order"
     assert "If an import is interrupted" in move
     assert "paper.bak-" in move and re.search(r"^\s*mv .*paper\.bak-", move, re.M)
+    restore = move[move.index("If an import is interrupted"):]
+    steps = ["paper uninstall", "launchctl bootout", "mv paper", "paper status", "setup check",
+             "paper install", "launchctl bootstrap"]
+    order = [restore.index(s) for s in steps]
+    assert order == sorted(order), "restore must stop the bot before mv, then confirm and restart"
+    assert ".paper-import-" in restore and "Claude never removes it" in restore
 
 
 def _number_tokens(text: str) -> list[str]:
@@ -284,7 +301,8 @@ def test_readme_hero_and_no_invented_numbers():
     tokens = _number_tokens(text)
     assert tokens, "expected headline results"
     for tok in tokens:
-        assert tok in corpus or _in_state(tok, numbers), f"README number not sourced: {tok}"
+        literal = re.search(rf"(?<![\d.]){re.escape(tok)}(?![\d])", corpus)
+        assert literal or _in_state(tok, numbers), f"README number not sourced: {tok}"
     assert "docs/whats-next.md" in text
 
 

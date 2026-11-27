@@ -125,7 +125,7 @@ cryptobt: `paper export`, `paper import` CLI commands; `setup check` command
 Short and scannable. Under about 200 lines. The sections:
 1. **What this is.** A one-paragraph project summary, and the fact that it's private and Tishan's.
 2. **Hard rules.** Never break these:
-   - Never place real orders; no Coinbase API keys or auth endpoints; network code only in `paper/coinbase.py`.
+   - The paper bot's only network code is `paper/coinbase.py`, which reads public Coinbase market data. Research downloads (`data/binance.py`, the basis check) read public data only. No code may call an order or authenticated endpoint, and no API keys are used.
    - Never re-tune or re-freeze the strategy, and never re-open the holdout (`freeze`/`holdout` are one-time steps).
    - Never commit `cryptobt/paper/`, `dashboard.key` or any secret. Never print the dashboard key.
    - Never run `launchctl`, delete a paper record, or push without Tishan's explicit go-ahead. Print the commands for him instead.
