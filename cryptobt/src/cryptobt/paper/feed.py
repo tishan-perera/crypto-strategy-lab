@@ -109,8 +109,13 @@ class LiveFeed:
         self._rows: dict[str, dict[pd.Timestamp, dict]] = {s: {} for s in self.symbols}
         self._opened: set[pd.Timestamp] = set()
         self._closed: set[pd.Timestamp] = set()
-        self._funding: dict[pd.Timestamp, dict[str, tuple[float, pd.Timestamp] | None]] = {}
+        # bar start -> {symbol: rate charged at that bar}, decided once at the bar's poll
+        self._funding: dict[pd.Timestamp, dict[str, float]] = {}
         self.funding_available: dict[str, bool] = {}
+        # Coinbase's last settlement time already charged (or seen at a fresh start)
+        self.last_charged: dict[str, pd.Timestamp | None] = {s: None for s in self.symbols}
+        # settlements passed over after downtime (only the latest one is charged)
+        self.funding_skipped: dict[str, int] = {s: 0 for s in self.symbols}
         self._received: dict[str, pd.Timestamp] = {}  # latest bar with a real final candle
         self._now: pd.Timestamp | None = None
 
@@ -363,27 +368,59 @@ class LiveFeed:
     # --- funding ---
 
     def _fetch_funding(self, t: pd.Timestamp) -> None:
+        """Poll Coinbase once for bar t and decide what bar t charges.
+
+        ``client.funding`` reports the LAST settlement time (hourly; it rolls forward within
+        seconds of each hour). A symbol is charged the reported rate when that time is newer
+        than ``last_charged`` and at or before t; ``last_charged`` then moves to it. So each
+        settlement is charged once, at the first bar open that sees it. After downtime only
+        the latest settlement is charged and the others are counted in ``funding_skipped``.
+        The first report after a fresh start only initialises ``last_charged``: a position
+        never pays for a settlement from before it existed."""
         if t in self._funding:
             return
-        got: dict[str, tuple[float, pd.Timestamp] | None] = {}
+        due: dict[str, float] = {}
         for s, pid in self.products.items():
+            due[s] = 0.0
             try:
                 res = self.client.funding(pid)
             except MarketDataError:
-                got[s] = None  # transient: no funding this bar, availability unchanged
-                continue
-            got[s] = res
+                continue  # transient: no funding this bar, availability unchanged
             self.funding_available[s] = res is not None
-        self._funding[t] = got
+            if res is None:
+                continue
+            rate, when = float(res[0]), _utc(res[1])
+            interval = res[2] if len(res) > 2 else None
+            last = self.last_charged.get(s)
+            if last is None:
+                self.last_charged[s] = when
+            elif last < when <= t:
+                if interval:
+                    missed = int(round((when - last).total_seconds() / float(interval))) - 1
+                    self.funding_skipped[s] = self.funding_skipped.get(s, 0) + max(0, missed)
+                self.last_charged[s] = when
+                due[s] = rate
+        self._funding[t] = due
 
     def funding_due(self, t) -> dict[str, float]:
-        """The funding rate if Coinbase's next funding time falls in [t, t + 15m), else 0.
-        ``client.funding`` is called at most once per bar."""
+        """The funding rate bar t charges per symbol (see ``_fetch_funding``), else 0.
+        ``client.funding`` is called at most once per bar and repeat calls return the same."""
         t = _utc(t)
         self._check(t, "funding")
         self._fetch_funding(t)
-        out = {}
-        for s in self.symbols:
-            res = self._funding[t].get(s)
-            out[s] = float(res[0]) if res is not None and t <= res[1] < t + BAR else 0.0
-        return out
+        return dict(self._funding[t])
+
+    def funding_state(self) -> dict:
+        """JSON-safe funding bookkeeping for the runner's saved state."""
+        return {"last_charged": {s: None if v is None else v.isoformat()
+                                 for s, v in self.last_charged.items()},
+                "skipped": {s: int(n) for s, n in self.funding_skipped.items()}}
+
+    def restore_funding_state(self, d: dict | None) -> None:
+        """Inverse of ``funding_state``; missing entries mean a fresh start (None, 0)."""
+        d = d or {}
+        last = d.get("last_charged") or {}
+        skipped = d.get("skipped") or {}
+        self.last_charged = {s: None if last.get(s) is None else _utc(pd.Timestamp(last[s]))
+                             for s in self.symbols}
+        self.funding_skipped = {s: int(skipped.get(s, 0)) for s in self.symbols}

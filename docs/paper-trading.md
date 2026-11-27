@@ -4,6 +4,8 @@
 
 The bot trades pretend money. It starts with $5,000 and follows the `s1_hp_trend` strategy, using the settings frozen in `cryptobt/state/freeze.json`. Prices are real, read from Coinbase's public market data for BTC and ETH futures. It places no orders, and it needs no API keys or Coinbase login.
 
+The bot ignores HTTP proxy environment variables (`trust_env=False`), so it needs direct internet access to api.coinbase.com.
+
 Paper day 1 is the day you first start it. Nothing is backfilled before that.
 
 ## One-time install

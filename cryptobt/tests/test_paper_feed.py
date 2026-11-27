@@ -277,22 +277,104 @@ def test_close_retries_then_treats_as_missing():
         assert bool(r["stale"]) and r["close"] == bars[s].loc[t, "close"]
 
 
-def test_funding_due_only_in_containing_bar():
-    bars = scaled_bars(3)
-    t = day(2) + 8 * BAR
-    feed, client, clock = make_feed(bars, t)
-    pid = PRODUCTS["BTCUSDT"]
-    client.funding_value = {pid: (3e-4, t + pd.Timedelta(minutes=10)),
-                            PRODUCTS["ETHUSDT"]: (1e-4, t + BAR)}
+HOUR = 3600.0
+
+
+def step_bar(feed, clock, t):
     step_open(feed, clock, t)
-    assert feed.funding_due(t) == {"BTCUSDT": 3e-4, "ETHUSDT": 0.0}
-    assert feed.funding_due(t) == {"BTCUSDT": 3e-4, "ETHUSDT": 0.0}
-    assert client.funding_calls.count(pid) == 1  # cached per bar
+    due = feed.funding_due(t)
     step_close(feed, clock, t)
-    step_open(feed, clock, t + BAR)
-    assert feed.funding_due(t + BAR) == {"BTCUSDT": 0.0, "ETHUSDT": 1e-4}
-    assert client.funding_calls.count(pid) == 2
-    assert feed.funding_available == {"BTCUSDT": True, "ETHUSDT": True}
+    return due
+
+
+def test_funding_charged_once_per_settlement():
+    bars = scaled_bars(3)
+    h8 = day(2) + pd.Timedelta(hours=8)
+    feed, client, clock = make_feed(bars, h8 - BAR)
+    btc, eth = PRODUCTS["BTCUSDT"], PRODUCTS["ETHUSDT"]
+    client.funding_value = {btc: (3e-4, h8 - pd.Timedelta(hours=1), HOUR), eth: None}
+    assert step_bar(feed, clock, h8 - BAR) == {"BTCUSDT": 0.0, "ETHUSDT": 0.0}  # initialises
+    # the :00 poll can still read the previous settlement (Coinbase rolls within ~10 s)
+    assert step_bar(feed, clock, h8) == {"BTCUSDT": 0.0, "ETHUSDT": 0.0}
+    client.funding_value[btc] = (3e-4, h8, HOUR)
+    step_open(feed, clock, h8 + BAR)
+    assert feed.funding_due(h8 + BAR) == {"BTCUSDT": 3e-4, "ETHUSDT": 0.0}
+    assert feed.funding_due(h8 + BAR) == {"BTCUSDT": 3e-4, "ETHUSDT": 0.0}  # cached
+    assert client.funding_calls.count(btc) == 3  # one poll per bar
+    assert feed.last_charged["BTCUSDT"] == h8
+    step_close(feed, clock, h8 + BAR)
+    for k in (2, 3):  # same settlement time: never charged again
+        assert step_bar(feed, clock, h8 + k * BAR) == {"BTCUSDT": 0.0, "ETHUSDT": 0.0}
+    # the 09:00 settlement read at the 09:00 open (time <= t) is charged at once
+    client.funding_value[btc] = (-2e-4, h8 + 4 * BAR, HOUR)
+    assert step_bar(feed, clock, h8 + 4 * BAR) == {"BTCUSDT": -2e-4, "ETHUSDT": 0.0}
+    assert feed.funding_skipped == {"BTCUSDT": 0, "ETHUSDT": 0}
+    assert feed.funding_available == {"BTCUSDT": True, "ETHUSDT": False}
+
+
+def test_funding_time_after_bar_open_waits():
+    bars = scaled_bars(3)
+    h8 = day(2) + pd.Timedelta(hours=8)
+    feed, client, clock = make_feed(bars, h8 - BAR)
+    btc = PRODUCTS["BTCUSDT"]
+    client.funding_value = {btc: (1e-4, h8 - pd.Timedelta(hours=1), HOUR)}
+    step_bar(feed, clock, h8 - BAR)
+    client.funding_value[btc] = (1e-4, h8 + pd.Timedelta(minutes=1), HOUR)  # after t: not yet
+    assert step_bar(feed, clock, h8)["BTCUSDT"] == 0.0
+    assert step_bar(feed, clock, h8 + BAR)["BTCUSDT"] == 1e-4
+
+
+def test_first_poll_initialises_without_charging():
+    bars = scaled_bars(3)
+    h8 = day(2) + pd.Timedelta(hours=8)
+    feed, client, clock = make_feed(bars, h8 + BAR)
+    btc = PRODUCTS["BTCUSDT"]
+    assert feed.last_charged == {"BTCUSDT": None, "ETHUSDT": None}
+    client.funding_value = {btc: (5e-4, h8, HOUR)}
+    assert step_bar(feed, clock, h8 + BAR)["BTCUSDT"] == 0.0  # settled before we existed
+    assert feed.last_charged["BTCUSDT"] == h8
+    assert feed.last_charged["ETHUSDT"] is None  # nothing reported: stays uninitialised
+    assert step_bar(feed, clock, h8 + 2 * BAR)["BTCUSDT"] == 0.0
+    assert feed.funding_skipped["BTCUSDT"] == 0
+
+
+def test_missed_settlements_charge_latest_once_and_count_skipped():
+    bars = scaled_bars(3)
+    h8 = day(2) + pd.Timedelta(hours=8)
+    feed, client, clock = make_feed(bars, h8 + BAR)
+    btc = PRODUCTS["BTCUSDT"]
+    client.funding_value = {btc: (5e-4, h8, HOUR)}
+    step_bar(feed, clock, h8 + BAR)
+    # down from 08:30 to 11:15: settlements at 09:00 and 10:00 are never replayed
+    h11 = h8 + pd.Timedelta(hours=3)
+    client.funding_value[btc] = (4e-4, h11, HOUR)
+    assert step_bar(feed, clock, h11 + BAR)["BTCUSDT"] == 4e-4
+    assert feed.funding_skipped == {"BTCUSDT": 2, "ETHUSDT": 0}
+    assert step_bar(feed, clock, h11 + 2 * BAR)["BTCUSDT"] == 0.0
+    assert feed.funding_skipped["BTCUSDT"] == 2
+
+
+def test_funding_state_roundtrip():
+    import json
+    bars = scaled_bars(3)
+    h8 = day(2) + pd.Timedelta(hours=8)
+    feed, client, clock = make_feed(bars, h8 + BAR)
+    btc = PRODUCTS["BTCUSDT"]
+    client.funding_value = {btc: (5e-4, h8 - pd.Timedelta(hours=2), HOUR)}
+    step_bar(feed, clock, h8 + BAR)
+    client.funding_value[btc] = (5e-4, h8, HOUR)
+    assert step_bar(feed, clock, h8 + 2 * BAR)["BTCUSDT"] == 5e-4  # skipped 07:00
+    d = json.loads(json.dumps(feed.funding_state(), allow_nan=False))
+    assert d["last_charged"]["BTCUSDT"] == h8.isoformat()
+    assert d["last_charged"]["ETHUSDT"] is None
+    feed2, client2, clock2 = make_feed(bars, h8 + 3 * BAR)
+    feed2.restore_funding_state(d)
+    assert feed2.last_charged == feed.last_charged
+    assert feed2.funding_skipped == feed.funding_skipped == {"BTCUSDT": 1, "ETHUSDT": 0}
+    client2.funding_value = {btc: (5e-4, h8, HOUR)}
+    assert step_bar(feed2, clock2, h8 + 3 * BAR)["BTCUSDT"] == 0.0  # already charged
+    feed2.restore_funding_state({})  # missing keys: a fresh start
+    assert feed2.last_charged == {"BTCUSDT": None, "ETHUSDT": None}
 
 
 def test_funding_unavailable_returns_zero_and_flags():
@@ -300,9 +382,10 @@ def test_funding_unavailable_returns_zero_and_flags():
     t = day(2) + 8 * BAR
     feed, client, clock = make_feed(bars, t)
     client.funding_value = {PRODUCTS["BTCUSDT"]: None,
-                            PRODUCTS["ETHUSDT"]: (1e-4, t + pd.Timedelta(minutes=5))}
-    step_open(feed, clock, t)
-    assert feed.funding_due(t) == {"BTCUSDT": 0.0, "ETHUSDT": 1e-4}
+                            PRODUCTS["ETHUSDT"]: (1e-4, t - BAR, HOUR)}
+    step_bar(feed, clock, t)
+    client.funding_value[PRODUCTS["ETHUSDT"]] = (1e-4, t + BAR, HOUR)
+    assert step_bar(feed, clock, t + BAR) == {"BTCUSDT": 0.0, "ETHUSDT": 1e-4}
     assert feed.funding_available == {"BTCUSDT": False, "ETHUSDT": True}
 
 

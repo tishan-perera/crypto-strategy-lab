@@ -118,9 +118,43 @@ def _detail(perp):
 def test_funding_parses():
     cb, sess = _client(lambda u, p: _detail({"funding_rate": "0.000125",
                                              "funding_time": "2026-11-26T16:00:00Z"}))
-    rate, when = cb.funding(BTC)
+    rate, when, interval = cb.funding(BTC)
     assert rate == pytest.approx(0.000125) and when == ts("2026-11-26T16:00:00")
+    assert interval is None
     assert sess.calls[0][0] == f"{COINBASE}/market/products/{BTC}"
+
+
+def test_funding_reads_future_product_details_shape():
+    # the live shape (task 10): values sit on future_product_details, perpetual_details is empty
+    payload = {"product_id": BTC, "future_product_details": {
+        "contract_expiry_type": "EXPIRING",
+        "funding_rate": "0.000011",
+        "funding_time": "2026-11-27T00:00:00Z",
+        "funding_interval": "3600s",
+        "perpetual_details": {"open_interest": "", "funding_rate": "", "funding_time": None,
+                              "max_leverage": ""},
+    }}
+    cb, _ = _client(lambda u, p: _Resp(payload))
+    rate, when, interval = cb.funding(BTC)
+    assert rate == pytest.approx(0.000011)
+    assert when == ts("2026-11-27T00:00:00")
+    assert interval == 3600.0
+
+
+def test_funding_falls_back_to_perpetual_details():
+    cb, _ = _client(lambda u, p: _detail({"funding_rate": "0.0002",
+                                          "funding_time": "2026-11-27T01:00:00Z",
+                                          "funding_interval": "3600s"}))
+    assert cb.funding(BTC) == (pytest.approx(0.0002), ts("2026-11-27T01:00:00"), 3600.0)
+
+
+@pytest.mark.parametrize("interval", [None, "", "abc", "-5s", "infs"])
+def test_funding_bad_interval_is_none(interval):
+    cb, _ = _client(lambda u, p: _Resp({"future_product_details": {
+        "funding_rate": "0.0001", "funding_time": "2026-11-27T00:00:00Z",
+        "funding_interval": interval}}))
+    rate, when, got = cb.funding(BTC)
+    assert rate == pytest.approx(0.0001) and got is None
 
 
 @pytest.mark.parametrize("perp", [

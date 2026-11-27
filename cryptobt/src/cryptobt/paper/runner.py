@@ -164,8 +164,11 @@ class PaperRunner:
             self.exchange = SimulatedExchange.from_state(saved["exchange"], symbols=symbols)
             self.loop = BotLoop(strategy, self.feed, self.exchange)
             self.loop.restore(saved["loop"])
-            self.state = {k: v for k, v in saved.items() if k not in ("loop", "exchange")}
+            self.state = {k: v for k, v in saved.items()
+                          if k not in ("loop", "exchange", "funding_state")}
             self.state["stopped"] = False
+            # settlements already charged stay charged across a restart
+            self.feed.restore_funding_state(saved.get("funding_state"))
         self.state.setdefault("funding_rates", {})  # bar -> {symbol: rate} charged there
         self.state.setdefault("comparison", None)  # latest compare_paper result
         self.state.setdefault("explained_days", [])  # days with downtime or manual action
@@ -216,7 +219,8 @@ class PaperRunner:
 
     def _save(self) -> None:
         self.store.save_state({**self.state, "loop": self.loop.to_state(),
-                               "exchange": self.exchange.to_state()})
+                               "exchange": self.exchange.to_state(),
+                               "funding_state": self.feed.funding_state()})
         events, self._pending_events = self._pending_events, []
         for kind, fields in events:
             self.store.append_event(kind, **fields)
@@ -348,6 +352,7 @@ class PaperRunner:
 
     def _open(self, b: pd.Timestamp, now: pd.Timestamp) -> None:
         loop = self.loop
+        skipped_before = dict(self.feed.funding_skipped)
         self.feed.wait_open(b)
         age = self.feed.latest_closed_age_bars(max(now, b))
         stale = age > STALE_BARS
@@ -367,9 +372,14 @@ class PaperRunner:
             if stale and not (was_flattening and not loop.flatten_requested):
                 loop.paused = was_paused  # (a flatten that completed leaves the loop paused)
         self._opened_here.add(b)
-        rates = {s: r for s, r in self.feed.funding_due(b).items() if r}  # cached, no fetch
+        # exactly what on_bar_open charged (cached per bar), so the replay charges it too
+        rates = {s: r for s, r in self.feed.funding_due(b).items() if r}
         if rates:
             self.state["funding_rates"][_iso(b)] = rates
+        for s, n in self.feed.funding_skipped.items():
+            if n > skipped_before.get(s, 0):  # settlements missed while down, not replayed
+                self._event("check", bar=_iso(b), symbol=s,
+                            funding_skipped=int(n - skipped_before.get(s, 0)))
         bar = self.feed.bar(b)
         self.state["open_row"] = {"t": _iso(b), "rows": {
             s: {"open": _num(r["open"]), "stale": bool(r["stale"])} for s, r in bar.items()}}

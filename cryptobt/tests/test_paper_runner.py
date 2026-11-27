@@ -60,6 +60,17 @@ class FinalOutageClient(FakeClient):
         return df
 
 
+class HourlyFundingClient(FakeClient):
+    """Coinbase's real funding shape: the rate and the LAST hourly settlement time, which
+    rolls forward on each hour boundary."""
+
+    rate = 2e-4
+
+    def funding(self, pid):
+        self.funding_calls.append(pid)
+        return self.rate, self.clock.ts().floor("1h"), 3600.0
+
+
 def make_runner(tmp_path, bars, clock, store_dir="paper", client_cls=FakeClient, sleep=None,
                 keep_awake=False, spawn=None, start=True):
     client = client_cls(bars, clock)
@@ -163,6 +174,55 @@ def test_restart_mid_bar_no_double_fill(tmp_path, bars):
     assert "downtime" not in kinds(store)
     stored = store.bars("BTCUSDT")
     assert P0 in stored.index  # the bar open at the crash was closed with its final candle
+
+
+def test_funding_not_double_charged_across_restart(tmp_path, bars):
+    end = hm(96, 2)
+    ctrl_clock = FakeClock(T0)
+    ctrl, _, _ = make_runner(tmp_path, bars, ctrl_clock, store_dir="ctrl",
+                             client_cls=HourlyFundingClient)
+    run_until(ctrl, ctrl_clock, end)
+    assert ctrl.exchange.funding_paid != 0
+    charged = sorted(ctrl.state["funding_rates"])
+    assert hm(95, 10).isoformat() not in charged  # 10:00 settled before paper day 1
+    assert charged[0] == hm(95, 11).isoformat() and len(charged) == 16  # 11:00 .. 02:00
+
+    clock = FakeClock(T0)
+    a, _, store = make_runner(tmp_path, bars, clock, store_dir="a",
+                              client_cls=HourlyFundingClient)
+    run_until(a, clock, hm(95, 12))  # 12:00 settlement charged at the 12:00 open
+    paid = a.exchange.funding_paid
+    assert store.load_state()["funding_state"]["last_charged"]["ETHUSDT"] == hm(95, 12).isoformat()
+    # crash just after the charge; restart at 12:05 with a fresh feed and client
+    clock.set(hm(95, 12, 5))
+    b, _, _ = make_runner(tmp_path, bars, clock, store_dir="a", client_cls=HourlyFundingClient)
+    assert b.feed.last_charged == {s: hm(95, 12) for s in SYMS}
+    assert b.exchange.funding_paid == paid
+    run_until(b, clock, hm(95, 12, 45))  # 12:15-12:45 still read 12:00: nothing more
+    assert b.exchange.funding_paid == paid
+    # crash just before the 13:00 settlement: the restart must still charge it once
+    clock.set(hm(95, 12, 50))
+    c, _, _ = make_runner(tmp_path, bars, clock, store_dir="a", client_cls=HourlyFundingClient)
+    run_until(c, clock, end)
+    assert sorted(c.state["funding_rates"]) == charged
+    assert c.exchange.funding_paid == ctrl.exchange.funding_paid
+    assert c.exchange.fills == ctrl.exchange.fills
+    assert c.loop.equity_close == ctrl.loop.equity_close
+    assert "downtime" not in kinds(store)
+
+
+def test_skipped_funding_logged_as_check(tmp_path, bars):
+    clock = FakeClock(T0)
+    runner, _, store = make_runner(tmp_path, bars, clock, client_cls=HourlyFundingClient)
+    run_until(runner, clock, hm(95, 11))
+    clock.set(hm(95, 14) + SEC)  # asleep through the 12:00 and 13:00 settlements
+    assert runner.run_once() is None
+    checks = [e for e in store.events() if e["kind"] == "check" and "funding_skipped" in e]
+    assert sorted((e["symbol"], e["funding_skipped"]) for e in checks) == [
+        ("BTCUSDT", 2), ("ETHUSDT", 2)]
+    assert runner.state["funding_rates"][hm(95, 14).isoformat()] == {
+        s: HourlyFundingClient.rate for s in SYMS}  # the latest settlement, once
+    assert hm(95, 13).isoformat() not in runner.state["funding_rates"]
 
 
 def test_restart_after_gap_logs_downtime(tmp_path, bars):

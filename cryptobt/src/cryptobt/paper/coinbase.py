@@ -118,16 +118,47 @@ class CoinbasePublic:
         df.index.name = None
         return df.sort_index()
 
-    def funding(self, product_id: str) -> tuple[float, pd.Timestamp] | None:
+    def funding(self, product_id: str) -> tuple[float, pd.Timestamp, float | None] | None:
+        """``(rate, last_funding_time, interval_seconds)`` or None when the rate or time is
+        missing, unparsable or non-finite.
+
+        Coinbase puts ``funding_rate``, ``funding_time`` and ``funding_interval`` (e.g.
+        "3600s") directly on ``future_product_details``; ``perpetual_details`` is read only as
+        a fallback for a field missing there. ``funding_time`` is the LAST settlement time,
+        not the next one. The interval is optional (None when absent or unparsable)."""
         _check_product_id(product_id)
         data = self._get(f"/market/products/{product_id}")
-        perp = ((data.get("future_product_details") or {}).get("perpetual_details")) or {}
+        fpd = data.get("future_product_details")
+        fpd = fpd if isinstance(fpd, dict) else {}
+        perp = fpd.get("perpetual_details")
+        perp = perp if isinstance(perp, dict) else {}
+
+        def field(name: str):
+            for src in (fpd, perp):
+                v = src.get(name)
+                if v is not None and v != "":
+                    return v
+            return None
+
         try:
-            rate = float(perp["funding_rate"])
-            when = pd.Timestamp(perp["funding_time"])
-        except (KeyError, TypeError, ValueError):
+            rate = float(field("funding_rate"))
+            when = pd.Timestamp(field("funding_time"))
+        except (TypeError, ValueError):
             return None
         if not math.isfinite(rate) or pd.isna(when):
             return None
         when = when.tz_localize("UTC") if when.tzinfo is None else when.tz_convert("UTC")
-        return rate, when
+        return rate, when, _interval_seconds(field("funding_interval"))
+
+
+def _interval_seconds(raw) -> float | None:
+    """ "3600s" (or a bare number of seconds) -> 3600.0; anything else -> None."""
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    text = text[:-1] if text.endswith("s") else text
+    try:
+        sec = float(text)
+    except ValueError:
+        return None
+    return sec if math.isfinite(sec) and sec > 0 else None

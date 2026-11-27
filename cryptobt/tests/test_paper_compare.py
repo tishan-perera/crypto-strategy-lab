@@ -28,10 +28,15 @@ def bars():
 def test_identical_when_no_downtime(tmp_path, bars):
     clock = FakeClock(T0)
     runner, client, store = make_runner(tmp_path, bars, clock)
-    # Coinbase funding once, inside the 08:00 bar of day 96 (the bot is short ETH then):
-    # the replay must charge it too
-    client.funding_value = {PRODUCTS["ETHUSDT"]: (1e-3, hm(96, 8, 5))}
+    # Coinbase reports its last settlement; one new settlement at 08:00 on day 96 (the bot
+    # is short ETH then), first seen at the 08:15 poll: the replay must charge it too
+    eth = PRODUCTS["ETHUSDT"]
+    client.funding_value = {eth: (1e-3, hm(95, 10), 3600.0)}
+    run_until(runner, clock, hm(96, 8))
+    assert runner.exchange.funding_paid == 0
+    client.funding_value = {eth: (1e-3, hm(96, 8), 3600.0)}
     run_until(runner, clock, hm(98, 0, 15))  # closes the 23:45 bars of days 95, 96 and 97
+    assert runner.state["funding_rates"] == {hm(96, 8, 15).isoformat(): {"ETHUSDT": 1e-3}}
     assert runner.exchange.funding_paid != 0
     assert "downtime" not in kinds(store)
     out = compare_paper(store, store.load_state(), runner.loop.strategy, PAPER_CAPITAL)
