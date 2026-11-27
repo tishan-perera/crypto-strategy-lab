@@ -750,3 +750,54 @@ def test_daily_retry_is_one_request_per_bar(tmp_path, bars):
     n1 = client.daily_calls
     assert n1 - n0 == 4 * len(SYMS)  # one daily request per symbol per bar, never more
     assert day(97) not in runner.loop.recorded_targets
+
+
+# --- independent target check -------------------------------------------------------------
+
+def test_target_check_matches_after_an_hour(tmp_path, bars):
+    clock = FakeClock(hm(96, 22, 7))
+    runner, _, store = make_runner(tmp_path, bars, clock)
+    run_until(runner, clock, hm(97, 0, 45))
+    assert runner.state.get("target_check") is None or \
+        runner.state["target_check"]["day"] != day(97).isoformat()  # not before 01:00
+    run_until(runner, clock, hm(97, 1, 15))
+    tc = runner.state["target_check"]
+    assert tc["day"] == day(97).isoformat() and tc["ok"] is True
+    assert tc["max_abs_diff"] < 1e-9
+    assert not [n for n in store.read_snapshot()["needs_you"] if n["kind"] == "target_mismatch"]
+    checks = [e for e in store.events() if e["kind"] == "check" and "target_check" in e
+              and e["day"] == day(97).isoformat()]
+    assert len(checks) == 1  # once per target day
+
+
+def test_target_check_flags_a_wrong_target(tmp_path, bars):
+    clock = FakeClock(hm(96, 22, 7))
+    runner, _, store = make_runner(tmp_path, bars, clock)
+    run_until(runner, clock, hm(97, 0, 15))
+    rec = runner.loop.recorded_targets[day(97)]
+    runner.loop.recorded_targets[day(97)] = {s: -w if w else 0.5 for s, w in rec.items()}
+    run_until(runner, clock, hm(97, 1, 15))
+    tc = runner.state["target_check"]
+    assert tc["ok"] is False and (tc["sign_flip"] or tc["max_abs_diff"] > 0.01)
+    kinds_ = [n["kind"] for n in store.read_snapshot()["needs_you"]]
+    assert "target_mismatch" in kinds_
+
+
+def test_target_check_failure_never_stops_the_bot(tmp_path, bars):
+    clock = FakeClock(hm(96, 22, 7))
+    runner, client, store = make_runner(tmp_path, bars, clock)
+    run_until(runner, clock, hm(97, 0, 45))
+    real = client.candles
+
+    def daily_down(pid, g, start, end):
+        if g == "ONE_DAY":
+            from cryptobt.paper.coinbase import MarketDataError
+            raise MarketDataError("down")
+        return real(pid, g, start, end)
+    client.candles = daily_down
+    run_until(runner, clock, hm(97, 1, 30))  # no exception; the check retries each bar
+    errs = [e for e in store.events() if e["kind"] == "check" and "target check failed" in str(e.get("error", ""))]
+    assert errs
+    client.candles = real
+    run_until(runner, clock, hm(97, 1, 45))
+    assert runner.state["target_check"]["ok"] is True

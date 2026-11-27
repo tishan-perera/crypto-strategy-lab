@@ -45,6 +45,7 @@ from cryptobt.config import (
 from cryptobt.paper.coinbase import MarketDataError
 from cryptobt.paper import protocol as paper_protocol
 from cryptobt.paper.compare import compare_paper
+from cryptobt.paper import target_check
 
 BAR = pd.Timedelta(minutes=15)
 DAY = pd.Timedelta(days=1)
@@ -178,6 +179,7 @@ class PaperRunner:
         self.state.setdefault("comparison", None)  # latest compare_paper result
         self.state.setdefault("explained_days", [])  # days with downtime or manual action
         self.state.setdefault("compare_pending", False)  # a UTC day closed, not yet compared
+        self.state.setdefault("target_check", None)  # latest independent target check
         self.feed.prime(now)
         self._event("start", first=first, paper_start=self.state["paper_start"],
                     symbols=symbols)
@@ -288,6 +290,7 @@ class PaperRunner:
             now = max(now, self._now())  # close_bar can block (retries in an outage)
         if (now - b).total_seconds() > LATE_OPEN_SECONDS:
             self._run_pending_compare()
+            self._check_target(now)
             return  # b's open is in the past: wait for the next boundary
         gap = None
         if b - last > BAR:
@@ -308,6 +311,32 @@ class PaperRunner:
         self._run_pending_compare()  # after the open, so the replay never delays a rebalance
         if gap is not None:
             self._backfill(last + BAR, b)
+        self._check_target(max(now, self._now()))
+
+    def _check_target(self, now: pd.Timestamp) -> None:
+        """Once per target day, an hour after it was set: recompute it from a fresh Coinbase
+        fetch and compare (see ``target_check``). A failure is logged and retried next bar;
+        it never stops the bot. Runs after the open half, so it never delays orders."""
+        days = sorted(self.loop.recorded_targets)
+        if not days:
+            return
+        d = days[-1]
+        done = self.state.get("target_check")
+        if (done and done.get("day") == _iso(d)) or now < d + target_check.CHECK_DELAY:
+            return
+        try:
+            fresh = target_check.recompute(self.loop.strategy, self.feed.client,
+                                           self.feed.products, d)
+        except Exception as e:  # never crash the bot over the check
+            self._event("check", day=_iso(d),
+                        error=f"target check failed: {type(e).__name__}: {e}")
+            self._save()
+            return
+        res = target_check.compare(self.loop.recorded_targets[d], fresh)
+        self.state["target_check"] = {"day": _iso(d), **res}
+        self._event("check", day=_iso(d), target_check="ok" if res["ok"] else "mismatch",
+                    max_abs_diff=res["max_abs_diff"], sign_flip=res["sign_flip"])
+        self._save()
 
     def _explain(self, t: pd.Timestamp) -> None:
         """Mark t's UTC day as explained: the paper record may legitimately differ from the
@@ -559,6 +588,15 @@ class PaperRunner:
             out.append({"kind": "replay_gap",
                         "text": f"Paper and replay have drifted apart by ${drift:,.2f} since "
                                 "the last downtime or manual action. This may be a bug."})
+        tc = self.state.get("target_check")
+        if tc and not tc.get("ok"):
+            diff = _num(tc.get("max_abs_diff"))
+            out.append({"kind": "target_mismatch",
+                        "text": f"The bot's target for {str(tc.get('day'))[:10]} differs from a "
+                                "fresh recomputation on Coinbase's final daily candles"
+                                + (" (a long/short flip)" if tc.get("sign_flip") else
+                                   f" (by up to {diff:.3f} of equity)" if diff is not None else "")
+                                + ". This may be a data or code bug."})
         days = self.loop.loss_limit_days
         if days and days[-1] == now.normalize():
             out.append({"kind": "loss_limit",
