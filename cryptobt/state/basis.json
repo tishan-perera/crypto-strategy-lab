@@ -1,0 +1,18 @@
+{
+  "since": "2025-07-01",
+  "status": "ok",
+  "symbols": {
+    "BTC": {
+      "mean_abs_bps": 6.706064080064794,
+      "n_days": 471,
+      "p95_abs_bps": 15.050973538805694,
+      "product_id": "BIP-20DEC30-CDE"
+    },
+    "ETH": {
+      "mean_abs_bps": 7.648827684074452,
+      "n_days": 471,
+      "p95_abs_bps": 20.15084993447968,
+      "product_id": "ETP-20DEC30-CDE"
+    }
+  }
+}

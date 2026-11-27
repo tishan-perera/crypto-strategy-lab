@@ -70,6 +70,12 @@ def _parser() -> argparse.ArgumentParser:
                   help="write the launchd agent files and print the commands to load them")
     ps.add_parser("uninstall", parents=[common, agents],
                   help="print the commands that stop and remove the launchd agents")
+    setup = sub.add_parser("setup", parents=[common], help="check that this machine can run the project")
+    ss = setup.add_subparsers(dest="setup_cmd", required=True)
+    sc = ss.add_parser("check", parents=[common], help="read-only check of the venv, freeze, data and agents")
+    sc.add_argument("--no-data", action="store_true", help="do not require the data cache")
+    sc.add_argument("--agents-dir", type=Path, default=launchd.DEFAULT_AGENTS_DIR,
+                    help="where launchd agent files live (default: ~/Library/LaunchAgents)")
     return ap
 
 
@@ -197,13 +203,20 @@ def _paper(args, root: Path) -> int:
 def main(argv: list[str] | None = None, git_info=None) -> int:
     args = _parser().parse_args(argv)
     # --root may come before or after the command
-    if args.cmd == "paper":
+    if args.cmd in ("paper", "setup"):
         root = Path(getattr(args, "root", pipeline.PROJECT_DIR)).resolve()
     else:
         root = Path(getattr(args, "root", "."))
     warning = pipeline.root_warning(root)
     if warning:
         print(warning, file=sys.stderr)
+    if args.cmd == "setup":
+        from cryptobt import setup_check
+
+        checks = setup_check.run_checks(root, data=not args.no_data, agents_dir=args.agents_dir)
+        for c in checks:
+            print(setup_check.format_line(c))
+        return setup_check.exit_code(checks)
     try:
         if args.cmd == "paper":
             return _paper(args, root)

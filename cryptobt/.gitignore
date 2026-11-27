@@ -1,5 +1,5 @@
 data_cache/
-state/
+*.placeholder-fees-archive/
 reports/
 .venv/
 __pycache__/

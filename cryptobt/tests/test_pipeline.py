@@ -400,8 +400,10 @@ def test_download_command_requests_complete_months(root, monkeypatch):
 
 def test_runtime_dirs_gitignored():
     ignore = (Path(__file__).resolve().parents[1] / ".gitignore").read_text().split()
-    for d in ("data_cache/", "state/", "reports/"):
+    # state/ is tracked on purpose (frozen research); only its placeholder archives are ignored
+    for d in ("data_cache/", "reports/", "*.placeholder-fees-archive/"):
         assert d in ignore
+    assert "state/" not in ignore
 
 
 def test_root_option_after_command(root, capsys):
