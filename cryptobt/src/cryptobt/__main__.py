@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -11,6 +13,7 @@ import requests
 from cryptobt import config, pipeline
 from cryptobt.data.binance import CorruptDownload
 from cryptobt.paper import launchd
+from cryptobt.paper.lock import take_lock
 from cryptobt.evaluate.holdout import (
     CodeChanged,
     DirtyWorktree,
@@ -70,6 +73,16 @@ def _parser() -> argparse.ArgumentParser:
                   help="write the launchd agent files and print the commands to load them")
     ps.add_parser("uninstall", parents=[common, agents],
                   help="print the commands that stop and remove the launchd agents")
+    pe = ps.add_parser("export", parents=[common],
+                       help="pack the paper record into one verified file, to move it to another Mac")
+    pe.add_argument("--out", type=Path, default=None,
+                    help="archive to write (default: ~/Desktop/cryptobt-paper-<UTC time>.tar.gz)")
+    pi = ps.add_parser("import", parents=[common], help="restore a paper record made by paper export")
+    pi.add_argument("file", type=Path, help="the .tar.gz written by paper export")
+    pi.add_argument("--replace", action="store_true",
+                    help="rename an existing record to paper.bak-<UTC time>, then import")
+    pi.add_argument("--allow-commit-mismatch", action="store_true",
+                    help="import even if HEAD does not contain the commit the record was exported from")
     setup = sub.add_parser("setup", parents=[common], help="check that this machine can run the project")
     ss = setup.add_subparsers(dest="setup_cmd", required=True)
     sc = ss.add_parser("check", parents=[common], help="read-only check of the venv, freeze, data and agents")
@@ -112,19 +125,79 @@ def _build_runner(root: Path):
     return PaperRunner(store, feed, freeze_path=root / "state" / "freeze.json")
 
 
-def _take_lock(paper_dir: Path):
-    """Non-blocking exclusive lock on ``bot.lock``; the returned file keeps it until exit.
-    None if another process holds it."""
-    import fcntl
+_take_lock = take_lock  # the one lock implementation lives in cryptobt.paper.lock
 
-    paper_dir.mkdir(parents=True, exist_ok=True)
-    f = open(paper_dir / "bot.lock", "a+")
+
+def _git(root: Path, *args: str) -> subprocess.CompletedProcess | None:
     try:
-        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        f.close()
+        return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True,
+                              timeout=30, check=False)
+    except (OSError, subprocess.SubprocessError):
         return None
-    return f
+
+
+def _git_commit(root: Path) -> tuple[str, bool]:
+    """(HEAD commit, dirty worktree). ("unknown", True) if git fails; export never fails on git."""
+    head = _git(root, "rev-parse", "HEAD")
+    status = _git(root, "status", "--porcelain")
+    if head is None or head.returncode != 0 or status is None or status.returncode != 0:
+        return "unknown", True
+    return head.stdout.strip() or "unknown", bool(status.stdout.strip())
+
+
+def _head_has_commit(root: Path, commit: str) -> bool:
+    r = _git(root, "merge-base", "--is-ancestor", commit, "HEAD")
+    return r is not None and r.returncode == 0
+
+
+def _paper_export(args, root: Path) -> int:
+    from cryptobt.paper.transfer import ExportRefused, export_record
+
+    stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    out = args.out or Path.home() / "Desktop" / f"cryptobt-paper-{stamp}.tar.gz"
+    commit, dirty = _git_commit(root)
+    try:
+        path = export_record(root / "paper", out.expanduser().resolve(), commit=commit, dirty=dirty)
+    except ExportRefused as e:
+        print(f"Export refused: {e}", file=sys.stderr)
+        return 1
+    print(f"Exported the paper record to: {path}")
+    print(f"Commit: {commit}" + (" (with uncommitted changes)" if dirty else ""))
+    print("The dashboard key is not in the file. The new Mac makes its own.")
+    print("Next steps:")
+    print("  1. Keep the bot on this Mac stopped, so two Macs never run it at once.")
+    print("  2. Copy the file to the new Mac (AirDrop or a USB drive).")
+    print("  3. On the new Mac, in the project folder, run this in Terminal:")
+    print(f"     python -m cryptobt paper import {path.name}")
+    return 0
+
+
+def _paper_import(args, root: Path) -> int:
+    from cryptobt.paper.transfer import ImportRefused, import_record
+
+    try:
+        manifest = import_record(args.file.expanduser(), root / "paper",
+                                 head_has_commit=lambda c: _head_has_commit(root, c),
+                                 replace=args.replace,
+                                 allow_commit_mismatch=args.allow_commit_mismatch)
+    except ImportRefused as e:
+        print(f"Import refused: {e}", file=sys.stderr)
+        print("Nothing was changed.", file=sys.stderr)
+        return 1
+    print(f"Imported the paper record to: {root / 'paper'}")
+    print(f"{len(manifest['files'])} files verified. Paper start: {manifest.get('paper_start')}. "
+          f"Last processed bar: {manifest.get('last_processed_bar')}.")
+    print(f"Exported from commit {manifest.get('commit')}"
+          + (" (with uncommitted changes)." if manifest.get("dirty") else "."))
+    if manifest.get("backup"):
+        print(f"The old record was kept at: {manifest['backup']}")
+    print("The bot logs the time since the last processed bar as downtime when it starts.")
+    print("Next steps, run these in Terminal:")
+    print("  python -m cryptobt paper install")
+    for label in (launchd.BOT_LABEL, launchd.DASHBOARD_LABEL):
+        print(f"  launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/{label}.plist")
+    print("  python -m cryptobt paper url")
+    return 0
 
 
 def _paper(args, root: Path) -> int:
@@ -191,6 +264,10 @@ def _paper(args, root: Path) -> int:
         for item in needs:
             print(f"  - {item.get('text')}")
         return 0
+    if cmd == "export":
+        return _paper_export(args, root)
+    if cmd == "import":
+        return _paper_import(args, root)
     if cmd == "install":
         for line in launchd.install(args.agents_dir, os.path.abspath(sys.executable), root):
             print(line)
