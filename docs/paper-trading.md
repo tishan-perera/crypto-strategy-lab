@@ -29,9 +29,9 @@ After that, both start every time you log in. They restart on their own only if 
 ../.venv/bin/python -m cryptobt paper dashboard
 ```
 
-This prints one address, `http://127.0.0.1:8765/?key=...`. Open it in your browser. The page is only reachable from this Mac. The key is stored in `cryptobt/paper/dashboard.key`.
+This prints one address, `http://127.0.0.1:8791/?key=...`. Open it in your browser. The page is only reachable from this Mac. The key is stored in `cryptobt/paper/dashboard.key`.
 
-If you installed the agents, the dashboard is already running, so `paper dashboard` in a Terminal will fail because port 8765 is taken. Use this instead to print the address:
+If you installed the agents, the dashboard is already running, so `paper dashboard` in a Terminal will fail because port 8791 is taken. Use this instead to print the address:
 
 ```
 ../.venv/bin/python -m cryptobt paper url

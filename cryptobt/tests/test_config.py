@@ -91,7 +91,7 @@ def test_bot_replay_constants():
 def test_paper_constants():
     assert c.PAPER_CAPITAL == 5000.0
     assert c.PAPER_PRODUCTS == {"BTCUSDT": "BIP-20DEC30-CDE", "ETHUSDT": "ETP-20DEC30-CDE"}
-    assert c.DASHBOARD_PORT == 8765
+    assert c.DASHBOARD_PORT == 8791
     assert c.STALE_BARS == 2
     assert c.STALE_ALERT_MINUTES == 60
     assert c.OPEN_RETRY_SECONDS == 60

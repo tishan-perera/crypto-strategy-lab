@@ -177,7 +177,7 @@ def test_dashboard_no_key_when_not_tty(tmp_path, monkeypatch, capsys):
 def test_url_command_prints_key(tmp_path, capsys):
     assert cli.main(["paper", "url", "--root", str(tmp_path)]) == 0
     key = PaperStore(tmp_path / "paper").key()
-    assert f"http://127.0.0.1:8765/?key={key}" in capsys.readouterr().out
+    assert f"http://127.0.0.1:8791/?key={key}" in capsys.readouterr().out
 
 
 def test_install_creates_private_logs_dir(tmp_path):
