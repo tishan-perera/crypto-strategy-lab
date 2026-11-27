@@ -26,6 +26,7 @@ import re
 from pathlib import Path
 
 from cryptobt.dashboard import research
+from cryptobt.paper import version
 from cryptobt.paper.store import COMMANDS
 
 COOKIE = "sl_key"
@@ -80,6 +81,28 @@ FORBIDDEN_PAGE = (
 ).encode()
 
 Response = tuple[int, dict, bytes]
+
+# Which code is running: the checkout's HEAD now (cached), and the dashboard's own at start.
+HEAD = version.CachedHead()
+DASHBOARD_COMMIT = version.head_commit()
+KICKSTART = "launchctl kickstart -k gui/$(id -u)/com.cryptobt.{}"
+
+
+def _code_changed(bot_commit: str | None) -> tuple[dict, dict | None]:
+    """(running_code, needs-you item or None). Unknown versions never raise an item."""
+    head = HEAD()
+    running = {"bot": bot_commit, "dashboard": DASHBOARD_COMMIT, "checkout": head}
+    if not head:
+        return running, None
+    stale = [name for name, c in (("paper-bot", bot_commit), ("paper-dashboard", DASHBOARD_COMMIT))
+             if c and c != head]
+    if not stale:
+        return running, None
+    who = " and ".join("the bot" if n == "paper-bot" else "the dashboard" for n in stale)
+    cmds = " then ".join(KICKSTART.format(n) for n in stale)
+    return running, {"kind": "code_changed",
+                     "text": f"The code changed since {who} started (checkout at {head[:7]}). "
+                             f"Restart to run it: {cmds}"}
 
 
 # -- responses --------------------------------------------------------------
@@ -190,7 +213,11 @@ def _paper(store, now: dt.datetime) -> Response:
     needs = list(needs) if isinstance(needs, list) else []
     if not alive:
         needs = [NOT_RESPONDING, *needs]
-    return _json(200, {**snap, "bot_alive": alive, "needs_you": needs})
+    commit = snap.get("code_commit")
+    running, changed = _code_changed(commit if isinstance(commit, str) else None)
+    if changed:
+        needs = [*needs, changed]
+    return _json(200, {**snap, "bot_alive": alive, "needs_you": needs, "running_code": running})
 
 
 def _static(name: str, static_dir: Path) -> Response:

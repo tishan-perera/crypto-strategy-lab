@@ -110,8 +110,10 @@ def _build_runner(root: Path):
 
     store = PaperStore(root / "paper")
     feed = LiveFeed(CoinbasePublic(), config.PAPER_PRODUCTS, store=store)
+    from cryptobt.paper.version import head_commit
+
     return PaperRunner(store, feed, freeze_path=root / "state" / "freeze.json",
-                       protocol_path=root / "paper_protocol.json")
+                       protocol_path=root / "paper_protocol.json", code_commit=head_commit)
 
 
 def _take_lock(paper_dir: Path):
@@ -220,6 +222,11 @@ def _paper(args, root: Path) -> int:
         else:
             print(f"day {snap.get('day_n')}")
         print(f"last check: {snap.get('last_check') or 'never'}")
+        from cryptobt.paper.version import head_commit
+        running, head = snap.get("code_commit"), head_commit()
+        print(f"code: {str(running)[:7] if running else 'unknown'}"
+              + (f" (checkout is at {head[:7]}: restart the bot to run it)"
+                 if running and head and running != head else ""))
         needs = snap.get("needs_you") or []
         print("needs you: " + ("nothing" if not needs else f"{len(needs)} item(s)"))
         for item in needs:

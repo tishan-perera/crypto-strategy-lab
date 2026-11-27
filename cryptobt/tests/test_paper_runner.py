@@ -801,3 +801,12 @@ def test_target_check_failure_never_stops_the_bot(tmp_path, bars):
     client.candles = real
     run_until(runner, clock, hm(97, 1, 45))
     assert runner.state["target_check"]["ok"] is True
+
+
+def test_runner_records_running_commit(tmp_path, bars):
+    clock = FakeClock(T0)
+    runner, _, store = make_runner(tmp_path, bars, clock, start=False)
+    runner._code_commit = lambda: "f" * 40
+    runner.start()
+    assert store.read_snapshot()["code_commit"] == "f" * 40
+    assert store.events()[-1]["code_commit"] == "f" * 40

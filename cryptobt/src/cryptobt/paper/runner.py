@@ -89,7 +89,8 @@ class PaperRunner:
     def __init__(self, store, feed, clock: Callable[[], float] = time.time,
                  sleep: Callable[[float], None] = time.sleep, keep_awake: bool = True, *,
                  freeze_path: Path = DEFAULT_FREEZE, strategy=None,
-                 spawn: Callable = subprocess.Popen, protocol_path: Path | None = None):
+                 spawn: Callable = subprocess.Popen, protocol_path: Path | None = None,
+                 code_commit: Callable[[], str | None] | None = None):
         self.store = store
         self.feed = feed
         self._clock = clock
@@ -99,6 +100,7 @@ class PaperRunner:
         self._strategy = strategy
         self._spawn = spawn
         self.protocol_path = protocol_path  # None: no paper-test protocol configured
+        self._code_commit = code_commit or (lambda: None)
         self._started = False
         self._spawned = False
         self._pending_events: list[tuple[str, dict]] = []
@@ -180,9 +182,10 @@ class PaperRunner:
         self.state.setdefault("explained_days", [])  # days with downtime or manual action
         self.state.setdefault("compare_pending", False)  # a UTC day closed, not yet compared
         self.state.setdefault("target_check", None)  # latest independent target check
+        self.state["code_commit"] = self._code_commit()  # the code this process runs
         self.feed.prime(now)
         self._event("start", first=first, paper_start=self.state["paper_start"],
-                    symbols=symbols)
+                    symbols=symbols, code_commit=self.state["code_commit"])
         if self.keep_awake and not self._spawned:
             self._spawned = True
             try:
@@ -546,6 +549,7 @@ class PaperRunner:
             "downtime_periods": [{"from": g.get("from"), "to": g.get("to")}
                                  for g in st.get("downtime", []) if isinstance(g, dict)],
         }
+        snap["code_commit"] = st.get("code_commit")
         snap["protocol"] = None
         if self.protocol_path is not None:
             proto, problem = paper_protocol.load(self.protocol_path)
